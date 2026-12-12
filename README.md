@@ -5,6 +5,8 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab)
 [![License MIT](https://img.shields.io/badge/license-MIT-168b83)](https://github.com/ay-mich/klados/blob/v0.1.0/LICENSE)
 
+**Klados** *(Greek κλάδος, "branch" or "offshoot")* — named for the Git worktrees branching off your repositories, helping you see which ones to keep and which to prune.
+
 **Which Git worktrees can you retire?** Run `klados ~/code` to see what merged, what still has local changes and which checkouts deserve a closer look.
 
 ![Klados compares ten fictional Git worktrees and highlights three cleanup candidates alongside locked, modified and unmerged branches](https://raw.githubusercontent.com/ay-mich/klados/v0.1.0/docs/demo/dashboard.png)
