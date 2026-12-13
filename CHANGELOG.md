@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Scan multiple roots in one inventory without repeating a shared Git worktree registry.
+- Resolve symlinked parent directories for `in use here` protection and `--remove` path matching while still refusing symlinked targets.
 
 ## 0.1.0 — 2026-12-12
 

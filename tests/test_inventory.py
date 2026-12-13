@@ -324,3 +324,64 @@ def test_remove_requires_a_single_scan_root(repo, monkeypatch):
     assert result.exit_code == 1
     assert "one scan root" in result.stderr
     assert linked.exists()
+
+
+def test_in_use_here_protects_symlinked_parent_cwd(repo, tmp_path, monkeypatch):
+    from klados import inventory
+
+    root, linked = repo
+    nested = linked / "sub"
+    nested.mkdir()
+    link_parent = tmp_path / "linked-parent"
+    link_parent.symlink_to(linked.parent)
+    unresolved_cwd = link_parent / linked.name / "sub"
+    monkeypatch.setattr(inventory.Path, "cwd", classmethod(lambda cls: unresolved_cwd))
+
+    tree = next(t for t in scan(root)[0] if Path(t.path).resolve() == linked.resolve())
+    assert not tree.candidate
+    assert "in use here" in tree.blockers
+
+
+def test_remove_resolves_symlinked_parent_and_rejects_symlink_target(
+    repo, tmp_path, monkeypatch
+):
+    from klados import cli
+    from klados.inventory import GitError
+
+    root, linked = repo
+    trees, _ = scan(root)
+    link_parent = tmp_path / "linked-parent"
+    link_parent.symlink_to(linked.parent)
+    symlink_target = tmp_path / "symlink-tree"
+    symlink_target.symlink_to(linked)
+
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda message: str(linked.resolve()))
+
+    for bad_target in (symlink_target, link_parent / symlink_target.name):
+        with pytest.raises(GitError):
+            cli.remove(bad_target, trees, None)
+        assert linked.exists()
+
+    monkeypatch.chdir(tmp_path)
+    cli.remove(Path(link_parent.name) / linked.name, trees, None)
+    assert not linked.exists()
+    assert run(root, "rev-parse", "codex/topic")
+
+
+def test_remove_via_absolute_symlinked_parent(repo, tmp_path, monkeypatch):
+    from klados import cli
+
+    root, linked = repo
+    trees, _ = scan(root)
+    link_parent = tmp_path / "linked-parent"
+    link_parent.symlink_to(linked.parent)
+
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda message: str(linked.resolve()))
+
+    cli.remove(link_parent / linked.name, trees, None)
+    assert not linked.exists()
+    assert run(root, "rev-parse", "codex/topic")

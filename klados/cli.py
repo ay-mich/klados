@@ -242,8 +242,16 @@ def check_contents(path):
 
 
 def remove(target, trees, base):
-    path = target.absolute()
-    match = [t for t in trees if Path(t.path) == path and t.candidate]
+    if target.is_symlink():
+        raise GitError("Refusing removal through a symlink.")
+    path = (
+        target.resolve()
+        if target.name in ("", ".", "..")
+        else target.parent.resolve() / target.name
+    )
+    if path.is_symlink():
+        raise GitError("Refusing removal through a symlink.")
+    match = [t for t in trees if Path(t.path).resolve() == path and t.candidate]
     if len(match) != 1 or not sys.stdin.isatty() or not sys.stdout.isatty():
         raise GitError(
             "Removal needs one exact candidate path and an interactive terminal."

@@ -294,7 +294,8 @@ def inspect(root, registry, base, record, primary):
                 reasons.append("special index")
             if os.path.ismount(path):
                 reasons.append("mount")
-            if path.resolve() in (Path.cwd(), *Path.cwd().parents):
+            cwd = Path.cwd().resolve()
+            if path.resolve() in (cwd, *cwd.parents):
                 reasons.append("in use here")
     except (OSError, GitError, ValueError):
         reasons.append("inspection failed")
