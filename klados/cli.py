@@ -254,8 +254,23 @@ def check_contents(path):
 
 
 def remove(target, trees, base):
-    path = target.absolute()
-    match = [t for t in trees if Path(t.path) == path and t.candidate]
+    if target.is_symlink():
+        raise GitError("Refusing removal through a symlink.")
+    # Windows normalizes "missing/.." before checking the filesystem.
+    # Check the directory before each parent traversal independently.
+    if not target.is_dir() or any(
+        part.name == ".." and not part.parent.is_dir()
+        for part in (target, *target.parents)
+    ):
+        raise GitError("Removal requires an existing directory.")
+    path = (
+        target.resolve(strict=True)
+        if target.name in ("", ".", "..")
+        else target.parent.resolve(strict=True) / target.name
+    )
+    if path.is_symlink():
+        raise GitError("Refusing removal through a symlink.")
+    match = [t for t in trees if Path(t.path).resolve() == path and t.candidate]
     if len(match) != 1 or not sys.stdin.isatty() or not sys.stdout.isatty():
         raise GitError(
             "Removal needs one exact candidate path and an interactive terminal."
