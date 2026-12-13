@@ -256,10 +256,13 @@ def check_contents(path):
 def remove(target, trees, base):
     if target.is_symlink():
         raise GitError("Refusing removal through a symlink.")
+    # A nonexistent component followed by ".." must not select a real checkout.
+    if not target.is_dir():
+        raise GitError("Removal requires an existing directory.")
     path = (
-        target.resolve()
+        target.resolve(strict=True)
         if target.name in ("", ".", "..")
-        else target.parent.resolve() / target.name
+        else target.parent.resolve(strict=True) / target.name
     )
     if path.is_symlink():
         raise GitError("Refusing removal through a symlink.")

@@ -490,3 +490,18 @@ def test_upstream_lookup_failure_does_not_change_inventory(repo, monkeypatch):
     assert tree["upstream"] is None
     assert tree["candidate"] and tree["merged"]
     assert not payload["errors"]
+
+
+def test_remove_rejects_missing_parent_before_confirmation(repo, monkeypatch):
+    from klados import cli
+    from klados.inventory import GitError
+
+    root, linked = repo
+    trees, _ = scan(root)
+    target = linked.parent / "missing" / ".." / linked.name
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("unexpected prompt"))
+    with pytest.raises(GitError):
+        cli.remove(target, trees, None)
+    assert linked.exists()
