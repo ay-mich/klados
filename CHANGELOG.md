@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show local upstream tracking separately from base-relative counts in details and JSON.
+
 - Scan multiple roots in one inventory without repeating a shared Git worktree registry.
 - Resolve symlinked parent directories for `in use here` protection and `--remove` path matching while still refusing symlinked targets.
 

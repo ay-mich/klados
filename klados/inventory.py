@@ -129,6 +129,53 @@ class Tree:
     candidate: bool = False
     primary: bool = False
 
+    upstream: str | None = None
+    upstream_gone: bool | None = None
+    upstream_ahead: int | None = None
+    upstream_behind: int | None = None
+
+
+def local_upstreams(trees):
+    """Fill tracking fields separately from cleanup inspection; never fetch."""
+    by_repo = {}
+    for tree in trees:
+        if "detached" not in tree.blockers and tree.head.strip("0"):
+            by_repo.setdefault(tree.repo, {})[
+                (f"refs/heads/{tree.branch}", tree.head)
+            ] = tree
+    for repo, wanted in by_repo.items():
+        try:
+            output = git(
+                repo,
+                "for-each-ref",
+                "--format=%(refname)%00%(objectname)%00%(upstream:short)%00%(upstream:track)",
+                "refs/heads/",
+            )
+        except GitError:
+            # Optional display data is not evidence about cleanup eligibility.
+            continue
+        for row in output.split("\n"):
+            fields = row.split("\0")
+            if len(fields) != 4:
+                continue
+            branch, head, upstream, track = fields
+            tree = wanted.get((branch, head))
+            if tree is None or not upstream:
+                continue
+            match = re.fullmatch(
+                r"\[(?:ahead (\d+)(?:, behind (\d+))?|behind (\d+))\]", track
+            )
+            if track not in ("", "[gone]") and not match:
+                continue
+            tree.upstream = upstream
+            tree.upstream_gone = track == "[gone]"
+            if not tree.upstream_gone:
+                ahead, behind_after_ahead, behind_only = (
+                    match.groups() if match else (None, None, None)
+                )
+                tree.upstream_ahead = int(ahead or 0)
+                tree.upstream_behind = int(behind_after_ahead or behind_only or 0)
+
 
 def head_times(metadata):
     # The oldest retained HEAD log entry is an estimate, never a branch commit date.
