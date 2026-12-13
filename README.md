@@ -46,12 +46,19 @@ Run Klados inside a repository or pass one or more repositories or project direc
 | `klados ~/code ~/sandbox` | One inventory across multiple project directories |
 | `klados ~/code --linked` | Extra worktrees only, skipping primary checkouts |
 | `klados ~/code --stats` | Counts by project and reasons for keeping worktrees |
-| `klados --details` | Paths, commit IDs, base branches and UTC dates |
+| `klados --details` | Paths, commit IDs, bases, upstream tracking and UTC dates |
 | `klados --merged --base origin/main` | Tips reachable from the local copy of origin/main |
 | `klados --stale --days 14` | Worktrees with no recorded HEAD activity for at least two weeks |
 | `klados --safe` | Clean, merged linked checkouts that pass the inventory checks |
 | `klados ~/code --linked --stale --clean` | Paths of quiet candidates, without removing anything |
 | `klados ~/code --json` | Stats, worktree records and inspection errors for scripts |
+
+`--details` and `--json` show upstream tracking from local Git refs only.
+Klados does not fetch. The JSON fields are `upstream`, `upstream_gone`,
+`upstream_ahead` and `upstream_behind`. Counts are null for a missing
+upstream ref, and all four fields are null when tracking is not configured
+or unavailable. The existing `ahead`/`behind` fields still compare to the
+selected base. Upstream state never changes cleanup eligibility.
 
 Combine filters to narrow the report. Use `--no-color` for plain text. No GitHub account, sign-in, database or background service is required.
 

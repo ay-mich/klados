@@ -324,3 +324,108 @@ def test_remove_requires_a_single_scan_root(repo, monkeypatch):
     assert result.exit_code == 1
     assert "one scan root" in result.stderr
     assert linked.exists()
+
+
+@pytest.mark.parametrize(
+    ("case", "ahead", "behind", "state"),
+    [
+        ("equal", 0, 0, "tracked"),
+        ("ahead", 1, 0, "tracked"),
+        ("behind", 0, 1, "tracked"),
+        ("diverged", 1, 1, "tracked"),
+        ("gone", None, None, "gone"),
+        ("untracked", None, None, None),
+    ],
+)
+def test_local_upstream_in_cli_json(repo, case, ahead, behind, state):
+    import json
+
+    from typer.testing import CliRunner
+
+    from klados.cli import app
+
+    root, linked = repo
+    start = run(root, "rev-parse", "HEAD")
+    run(root, "remote", "add", "team", str(root.parent / "not-contacted"))
+    run(root, "update-ref", "refs/remotes/team/topic", start)
+    if state:
+        run(linked, "branch", "--set-upstream-to=team/topic")
+    if case in {"ahead", "diverged"}:
+        run(linked, "commit", "--allow-empty", "-m", "local change")
+    if case in {"behind", "diverged"}:
+        run(root, "commit", "--allow-empty", "-m", "remote change")
+        run(
+            root,
+            "update-ref",
+            "refs/remotes/team/topic",
+            run(root, "rev-parse", "HEAD"),
+        )
+    if case == "gone":
+        run(root, "update-ref", "-d", "refs/remotes/team/topic")
+
+    before, errors = scan(root)
+    assert not errors
+    result = CliRunner().invoke(app, [str(root), "--json"])
+    assert result.exit_code == 0, result.output
+    tree = next(
+        t
+        for t in json.loads(result.output)["worktrees"]
+        if t["branch"] == "codex/topic"
+    )
+    assert tree["upstream"] == ("team/topic" if state else None)
+    assert tree["upstream_gone"] == (state == "gone" if state else None)
+    assert (tree["upstream_ahead"], tree["upstream_behind"]) == (ahead, behind)
+    for field in ("ahead", "behind", "merged", "candidate", "blockers"):
+        assert tree[field] == getattr(before[1], field)
+
+    result = CliRunner().invoke(app, [str(root), "--details"], terminal_width=120)
+    assert result.exit_code == 0, result.output
+    if state:
+        assert "team/topic" in result.output
+        assert (
+            "[gone]" if state == "gone" else f"{ahead} ahead / {behind} behind"
+        ) in result.output
+    else:
+        assert "team/topic" not in result.output
+
+
+def test_upstream_lookup_does_not_attach_to_stale_worktree(repo):
+    from klados.inventory import local_upstreams
+
+    root, linked = repo
+    run(linked, "branch", "--set-upstream-to=main")
+    trees, errors = scan(root)
+    assert not errors
+    local_upstreams(trees)
+    assert trees[1].upstream == "main"
+    trees, errors = scan(root)
+    assert not errors
+    run(linked, "commit", "--allow-empty", "-m", "changed after scan")
+    local_upstreams(trees)
+    assert trees[1].upstream is None
+
+
+def test_upstream_lookup_failure_does_not_change_inventory(repo, monkeypatch):
+    import json
+
+    from typer.testing import CliRunner
+
+    from klados import inventory
+    from klados.cli import app
+
+    root, linked = repo
+    original = inventory.git
+
+    def git(path, *args, **kwargs):
+        if args[0] == "for-each-ref":
+            raise inventory.GitError("tracking unavailable")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(inventory, "git", git)
+    result = CliRunner().invoke(app, [str(root), "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    tree = next(t for t in payload["worktrees"] if t["path"] == str(linked))
+    assert tree["upstream"] is None
+    assert tree["candidate"] and tree["merged"]
+    assert not payload["errors"]

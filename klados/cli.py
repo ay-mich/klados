@@ -17,7 +17,7 @@ from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
-from .inventory import GitError, git, scan, scan_many
+from .inventory import GitError, git, local_upstreams, scan, scan_many
 
 app = typer.Typer(add_completion=False, pretty_exceptions_enable=False)
 
@@ -191,6 +191,18 @@ def render(c, trees, now, days=30, detail=False, summary=False, preview=False):
                         style="dim",
                     )
                 )
+                if detail and t.upstream is not None:
+                    track = (
+                        "[gone]"
+                        if t.upstream_gone
+                        else f"{t.upstream_ahead} ahead / {t.upstream_behind} behind"
+                    )
+                    c.print(
+                        Text(
+                            f"  local upstream {literal(t.upstream)}  ·  {track}",
+                            style="dim",
+                        )
+                    )
                 if not wide and t.ahead is not None:
                     c.print(f"  {t.ahead} ahead  ·  {t.behind} behind", style="dim")
         elif trees:
@@ -287,7 +299,9 @@ def main(
     stale: bool = typer.Option(False, "--stale", help="Filter by last HEAD activity."),
     days: int = typer.Option(30, min=1, help="Quiet threshold in days."),
     details: bool = typer.Option(
-        False, "--details", help="Include paths, dates, bases and commit IDs."
+        False,
+        "--details",
+        help="Include paths, dates, bases, commits and local upstreams.",
     ),
     summary: bool = typer.Option(
         False, "--stats", help="Group counts and blockers by project."
@@ -330,6 +344,8 @@ def main(
             and (not (safe or clean) or t.candidate)
             and (not stale or (t.last is not None and now - t.last >= days * 86400))
         ]
+        if machine or details:
+            local_upstreams(trees)
         if machine:
             typer.echo(
                 json.dumps(

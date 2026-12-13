@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show local upstream tracking separately from base-relative counts in details and JSON.
+
 - Scan multiple roots in one inventory without repeating a shared Git worktree registry.
 
 ## 0.1.0 — 2026-12-12
