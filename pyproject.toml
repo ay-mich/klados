@@ -18,7 +18,11 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [dependency-groups]
-dev = ["pytest", "ruff"]
+dev = [
+    "pytest",
+    "pytest-xdist>=3.9.0",
+    "ruff",
+]
 
 [project.urls]
 Repository = "https://github.com/ay-mich/klados"
