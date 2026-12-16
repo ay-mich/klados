@@ -50,7 +50,8 @@ jobs:
           uv run --no-sync ruff format --check .
           uv audit --locked
       - name: Run tests
-        run: uv run --no-sync pytest -q
+        # Windows pays the largest cost for the isolated Git subprocesses.
+        run: uv run --no-sync pytest -q ${{ runner.os == 'Windows' && '-n 2' || '' }}
       - name: Check the installed command
         run: uv run --no-sync klados --help
       - name: Build source and wheel, then test the wheel outside the checkout
