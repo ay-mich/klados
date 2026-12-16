@@ -58,16 +58,38 @@ def common(path):
     return Path(value).resolve(strict=True)
 
 
-def discover(root):
+def is_bare_repo(path):
+    return (
+        (path / "HEAD").is_file()
+        and (path / "objects").is_dir()
+        and ((path / "refs").is_dir() or (path / "worktrees").is_dir())
+    )
+
+
+def is_repo_dir(path):
+    return (path / ".git").exists() or is_bare_repo(path)
+
+
+def discover(root, depth=1):
+    if depth < 1:
+        raise GitError("Depth must be at least 1.")
     if not root.is_dir():
         raise GitError(f"Directory not found: {root}")
-    if (root / ".git").exists() or git(root, "rev-parse", "--git-dir", optional=True):
+    if is_repo_dir(root) or git(root, "rev-parse", "--git-dir", optional=True):
         return [root]
-    return sorted(
-        p
-        for p in root.iterdir()
-        if not p.is_symlink() and p.is_dir() and (p / ".git").exists()
-    )
+
+    def walk(folder, remaining):
+        found = []
+        for entry in sorted(folder.iterdir()):
+            if entry.is_symlink() or not entry.is_dir() or entry.name == ".git":
+                continue
+            if is_repo_dir(entry):
+                found.append(entry)
+            elif remaining > 1:
+                found.extend(walk(entry, remaining - 1))
+        return found
+
+    return walk(root, depth)
 
 
 def records(value):
@@ -350,15 +372,17 @@ def inspect(root, registry, base, record, primary):
     return tree
 
 
-def scan(root, requested=None, linked=False):
-    return scan_many([root], requested, linked)
+def scan(root, requested=None, linked=False, depth=1):
+    return scan_many([root], requested, linked, depth)
 
 
-def scan_many(roots, requested=None, linked=False):
+def scan_many(roots, requested=None, linked=False, depth=1):
     errors = []
     jobs = []
     seen = set()
-    for directory in (directory for root in roots for directory in discover(root)):
+    for directory in (
+        directory for root in roots for directory in discover(root, depth)
+    ):
         try:
             registry = common(directory)
             if registry in seen:

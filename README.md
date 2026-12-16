@@ -38,12 +38,13 @@ Alternatively, use `pipx install klados` or `python -m pip install klados` insid
 
 ## Commands
 
-Run Klados inside a repository or pass one or more repositories or project directories. From a parent directory it checks immediate children with a `.git` entry. Git's registry supplies the linked paths, so they can live anywhere. A shared worktree registry is counted once across all roots. A missing root reports an error instead of producing an incomplete report.
+Run Klados inside a repository or pass one or more repositories or project directories. From a parent directory it checks immediate children for Git checkouts or bare repositories without following directory symlinks. Use `--depth 2` (or higher) to search nested layouts such as `~/code/<org>/<repo>`. Git's registry supplies the linked paths, so they can live anywhere. A shared worktree registry is counted once across all roots. A missing root reports an error instead of producing an incomplete report.
 
 | Command | What you see |
 | --- | --- |
 | `klados` | The current repository or the projects in this directory |
 | `klados ~/code ~/sandbox` | One inventory across multiple project directories |
+| `klados ~/code --depth 2` | Search nested directories such as `org/repo` without following symlinks |
 | `klados ~/code --linked` | Extra worktrees only, skipping primary checkouts |
 | `klados ~/code --stats` | Counts by project and reasons for keeping worktrees |
 | `klados --details` | Paths, commit IDs, bases, upstream tracking and UTC dates |

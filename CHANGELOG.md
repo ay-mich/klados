@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Discover bare Git repositories with linked worktrees and add `--depth` for scanning nested workspace directories without following directory symlinks.
 - Show local upstream tracking separately from base-relative counts in details and JSON.
 
 - Scan multiple roots in one inventory without repeating a shared Git worktree registry.

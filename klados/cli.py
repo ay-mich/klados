@@ -313,6 +313,9 @@ def main(
     safe: bool = typer.Option(False, "--safe", help="Show cleanup candidates only."),
     stale: bool = typer.Option(False, "--stale", help="Filter by last HEAD activity."),
     days: int = typer.Option(30, min=1, help="Quiet threshold in days."),
+    depth: int = typer.Option(
+        1, min=1, help="Directory levels to search for repositories."
+    ),
     details: bool = typer.Option(
         False,
         "--details",
@@ -345,7 +348,7 @@ def main(
         roots = [p.resolve() for p in (paths or [Path(".")])]
         if target and len(roots) != 1:
             raise GitError("Use one scan root with --remove.")
-        trees, errors = scan_many(roots, base, linked)
+        trees, errors = scan_many(roots, base, linked, depth)
         now = int(time.time())
         if target:
             if errors:
