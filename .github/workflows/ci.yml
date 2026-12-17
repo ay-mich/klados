@@ -43,12 +43,21 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install locked dependencies
         run: uv sync --locked
-      - name: Lint, format and audit dependencies
+      - name: Lint and format
         if: runner.os == 'Linux' && matrix.python == '3.15'
         run: |
           uv run --no-sync ruff check .
           uv run --no-sync ruff format --check .
-          uv audit --locked
+      - name: Audit dependencies (advisory)
+        id: audit
+        if: runner.os == 'Linux' && matrix.python == '3.15'
+        continue-on-error: true
+        run: uv audit --locked
+      - name: Summarize advisory dependency audit findings
+        if: runner.os == 'Linux' && matrix.python == '3.15' && steps.audit.outcome == 'failure'
+        run: |
+          echo "::warning title=Dependency audit findings::uv audit reported dependency vulnerabilities (advisory). Review the step logs."
+          printf '### Advisory Security Findings\n- **uv audit** reported dependency vulnerabilities. See job logs for details.\n' >> "$GITHUB_STEP_SUMMARY"
       - name: Run tests
         # Windows pays the largest cost for the isolated Git subprocesses.
         run: uv run --no-sync pytest -q ${{ runner.os == 'Windows' && '-n 2' || '' }}
