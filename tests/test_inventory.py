@@ -608,3 +608,160 @@ def test_ambiguous_base_blocks_cleanup_and_differs_from_missing_base(repo):
     disambiguated = scan(root, linked=True)[0][0]
     assert disambiguated.base == "refs/remotes/origin/main"
     assert disambiguated.candidate
+
+
+def _init_bare_with_worktrees(workspace, name, monkeypatch, tmp_path, wt_parent=None):
+    for key in list(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "empty"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+    bare = workspace / f"{name}.git"
+    subprocess.check_call(["git", "init", "--bare", "-b", "main", str(bare)])
+    run(bare, "config", "user.name", "Tests")
+    run(bare, "config", "user.email", "tests@example.invalid")
+
+    parent = wt_parent or workspace
+    wt_main = parent / f"{name}-main"
+    run(bare, "worktree", "add", "--orphan", "-b", "main", str(wt_main))
+    (wt_main / "file").write_text("first")
+    run(wt_main, "add", ".")
+    run(wt_main, "commit", "-m", "initial")
+
+    wt_topic = parent / f"{name}-topic"
+    run(bare, "worktree", "add", "-b", "codex/bare-topic", str(wt_topic))
+    return bare, wt_main, wt_topic
+
+
+def test_bare_repository_discovery_direct_and_workspace(tmp_path, monkeypatch):
+    import json
+
+    from typer.testing import CliRunner
+
+    from klados import cli
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    bare, wt_main, wt_topic = _init_bare_with_worktrees(
+        workspace, "core", monkeypatch, tmp_path
+    )
+    outside = tmp_path / "outside-bare"
+    outside.mkdir()
+    outside_bare, _, outside_topic = _init_bare_with_worktrees(
+        outside, "other", monkeypatch, tmp_path
+    )
+    (workspace / "linked-bare.git").symlink_to(outside_bare)
+
+    for target in (bare, bare / "worktrees", bare / "objects", workspace):
+        trees, errors = scan(target)
+        assert not errors
+        by_path = {Path(t.path).resolve(): t for t in trees}
+        assert set(by_path) == {
+            bare.resolve(),
+            wt_main.resolve(),
+            wt_topic.resolve(),
+        }
+        assert outside_topic.resolve() not in by_path
+        assert "bare" in by_path[bare.resolve()].blockers
+        assert not by_path[bare.resolve()].candidate
+        assert "base" in by_path[wt_main.resolve()].blockers
+        assert not by_path[wt_main.resolve()].candidate
+        assert by_path[wt_topic.resolve()].candidate
+
+    result = CliRunner().invoke(cli.app, [str(workspace), "--linked", "--json"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert not data["errors"]
+    paths = {Path(row["path"]).resolve() for row in data["worktrees"]}
+    assert paths == {wt_main.resolve(), wt_topic.resolve()}
+
+    trees, errors = scan(workspace)
+    assert not errors
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _: str(wt_topic.resolve()))
+    cli.remove(wt_topic, trees, None)
+    assert not wt_topic.exists()
+    assert bare.exists()
+    assert run(bare, "rev-parse", "codex/bare-topic")
+
+
+def test_scan_depth_discovers_nested_and_bare_without_following_symlinks(
+    tmp_path, monkeypatch
+):
+    import json
+
+    from typer.testing import CliRunner
+
+    from klados.cli import app
+    from klados.inventory import GitError, discover
+
+    for key in list(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "empty"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+    def make_repo(path):
+        path.mkdir(parents=True, exist_ok=True)
+        run(path, "init", "-b", "main")
+        run(path, "config", "user.name", "Tests")
+        run(path, "config", "user.email", "tests@example.invalid")
+        (path / "file").write_text("hello")
+        run(path, "add", ".")
+        run(path, "commit", "-m", "initial")
+
+    workspace = tmp_path / "code"
+    top_repo = workspace / "top"
+    make_repo(top_repo)
+    make_repo(top_repo / "nested-inside-repo")
+
+    org_repo = workspace / "org" / "app"
+    make_repo(org_repo)
+    org_bare_parent = workspace / "org"
+    wt_parent = tmp_path / "bare-worktrees"
+    wt_parent.mkdir()
+    org_bare, _, org_bare_topic = _init_bare_with_worktrees(
+        org_bare_parent, "service", monkeypatch, tmp_path, wt_parent=wt_parent
+    )
+
+    deep_repo = workspace / "org" / "team" / "too-deep"
+    make_repo(deep_repo)
+
+    external = tmp_path / "external"
+    make_repo(external / "from-symlinked-org")
+    make_repo(external / "symlinked-repo")
+    (workspace / "symlink-org").symlink_to(external)
+    (workspace / "org" / "symlink-repo").symlink_to(external / "symlinked-repo")
+
+    assert discover(workspace, depth=1) == [top_repo]
+    assert discover(workspace, depth=2) == sorted([org_repo, org_bare, top_repo])
+
+    with pytest.raises(GitError):
+        scan(workspace, depth=0)
+
+    bad = CliRunner().invoke(app, [str(workspace), "--depth", "0", "--json"])
+    assert bad.exit_code != 0
+
+    depth_one = CliRunner().invoke(app, [str(workspace), "--json"])
+    assert depth_one.exit_code == 0, depth_one.output
+    assert {
+        Path(t["path"]).resolve() for t in json.loads(depth_one.output)["worktrees"]
+    } == {top_repo.resolve()}
+
+    depth_two = CliRunner().invoke(app, [str(workspace), "--depth", "2", "--json"])
+    assert depth_two.exit_code == 0, depth_two.output
+    payload = json.loads(depth_two.output)
+    assert not payload["errors"]
+    discovered_paths = {Path(t["path"]).resolve() for t in payload["worktrees"]}
+    assert {
+        top_repo.resolve(),
+        org_repo.resolve(),
+        org_bare.resolve(),
+        org_bare_topic.resolve(),
+    }.issubset(discovered_paths)
+    assert deep_repo.resolve() not in discovered_paths
+    assert (top_repo / "nested-inside-repo").resolve() not in discovered_paths
+    assert (external / "from-symlinked-org").resolve() not in discovered_paths
+    assert (external / "symlinked-repo").resolve() not in discovered_paths
