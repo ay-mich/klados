@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Protect local branches matching non-`origin` remote `--base` names and report `ambiguous base` instead of `no base` when multiple default base refs exist.
 - Show local upstream tracking separately from base-relative counts in details and JSON.
 
 - Scan multiple roots in one inventory without repeating a shared Git worktree registry.
