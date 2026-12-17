@@ -103,6 +103,17 @@ def records(value):
         yield fields
 
 
+def remote_branch_name(root, ref):
+    if not ref.startswith("refs/remotes/"):
+        return None
+    remotes = (git(root, "remote", optional=True) or "").splitlines()
+    for name in sorted((r for r in remotes if r), key=len, reverse=True):
+        prefix = f"refs/remotes/{name}/"
+        if ref.startswith(prefix):
+            return ref.removeprefix(prefix)
+    return ref.removeprefix("refs/remotes/").partition("/")[2] or None
+
+
 def base_ref(root, requested):
     if requested:
         choices = (
@@ -127,7 +138,10 @@ def base_ref(root, requested):
         )
         if sha:
             found.append((ref, sha))
-    return found[0] if len(found) == 1 else (None, None)
+    if len(found) == 1:
+        ref, sha = found[0]
+        return ref, sha, remote_branch_name(root, ref), None
+    return None, None, None, "ambiguous base" if len(found) > 1 else "no base"
 
 
 @dataclass
@@ -226,12 +240,14 @@ def head_times(metadata):
 def inspect(root, registry, base, record, primary):
     path = Path(record["worktree"])
     ref = record.get("branch", "")
+    base_name, base_sha, base_branch, base_blocker = base
     tree = Tree(
         str(root),
         str(path),
         ref.removeprefix("refs/heads/") or "(detached)",
         record.get("HEAD", ""),
-        *base,
+        base_name,
+        base_sha,
         primary=primary,
     )
     reasons = tree.blockers
@@ -242,12 +258,9 @@ def inspect(root, registry, base, record, primary):
             reasons.append(flag)
     if not ref:
         reasons.append("detached")
-    if not tree.base:
-        reasons.append("no base")
-    elif ref == tree.base or (
-        tree.base.startswith("refs/remotes/origin/")
-        and tree.branch == tree.base.removeprefix("refs/remotes/origin/")
-    ):
+    if base_blocker:
+        reasons.append(base_blocker)
+    elif ref == tree.base or (ref and base_branch and tree.branch == base_branch):
         reasons.append("base")
     if "bare" in record:
         return tree

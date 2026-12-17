@@ -507,6 +507,109 @@ def test_remove_rejects_missing_parent_before_confirmation(repo, monkeypatch):
     assert linked.exists()
 
 
+def test_non_origin_remote_base_protects_linked_branch(repo, tmp_path):
+    import json
+
+    from typer.testing import CliRunner
+
+    from klados.cli import app
+
+    root, linked = repo
+    run(root, "switch", "--detach")
+    linked_main = tmp_path / "linked-main"
+    run(root, "worktree", "add", str(linked_main), "main")
+    run(root, "remote", "add", "upstream", str(tmp_path / "upstream.git"))
+    run(
+        root, "update-ref", "refs/remotes/upstream/main", run(root, "rev-parse", "HEAD")
+    )
+
+    result = CliRunner().invoke(app, [str(root), "--base", "upstream/main", "--json"])
+    assert result.exit_code == 0, result.output
+    trees = {
+        Path(item["path"]).resolve(): item
+        for item in json.loads(result.output)["worktrees"]
+    }
+    main_tree = trees[linked_main.resolve()]
+    topic_tree = trees[linked.resolve()]
+    assert main_tree["base"] == "refs/remotes/upstream/main"
+    assert "base" in main_tree["blockers"]
+    assert not main_tree["candidate"]
+    assert topic_tree["candidate"]
+
+    removal = CliRunner().invoke(
+        app, [str(root), "--base", "upstream/main", "--remove", str(linked_main)]
+    )
+    assert removal.exit_code != 0
+    assert linked_main.exists()
+
+
+def test_non_origin_remote_with_slash_protects_linked_branch(repo, tmp_path):
+    root, linked = repo
+    run(root, "switch", "--detach")
+    linked_main = tmp_path / "linked-main"
+    run(root, "worktree", "add", str(linked_main), "main")
+    run(root, "remote", "add", "org/upstream", str(tmp_path / "upstream.git"))
+    run(
+        root,
+        "update-ref",
+        "refs/remotes/org/upstream/main",
+        run(root, "rev-parse", "HEAD"),
+    )
+
+    trees, errors = scan(root, "org/upstream/main")
+    assert not errors
+    main_tree = next(
+        t for t in trees if Path(t.path).resolve() == linked_main.resolve()
+    )
+    topic_tree = next(t for t in trees if Path(t.path).resolve() == linked.resolve())
+    assert main_tree.base == "refs/remotes/org/upstream/main"
+    assert "base" in main_tree.blockers
+    assert not main_tree.candidate
+    assert topic_tree.candidate
+
+
+def test_ambiguous_base_blocks_cleanup_and_differs_from_missing_base(repo):
+    import json
+
+    from typer.testing import CliRunner
+
+    from klados.cli import app
+
+    root, linked = repo
+    run(root, "branch", "master")
+
+    result = CliRunner().invoke(app, [str(root), "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert not payload["errors"]
+    for item in payload["worktrees"]:
+        assert item["base"] is None
+        assert item["base_sha"] is None
+        assert item["merged"] is None
+        assert not item["candidate"]
+        assert "ambiguous base" in item["blockers"]
+        assert "no base" not in item["blockers"]
+
+    removal = CliRunner().invoke(app, [str(root), "--remove", str(linked)])
+    assert removal.exit_code != 0
+    assert linked.exists()
+
+    explicit = scan(root, "main", linked=True)[0][0]
+    assert explicit.base == "refs/heads/main"
+    assert explicit.candidate
+
+    missing = scan(root, "does-not-exist", linked=True)[0][0]
+    assert "no base" in missing.blockers
+    assert "ambiguous base" not in missing.blockers
+    assert not missing.candidate
+
+    run(root, "update-ref", "refs/remotes/origin/main", run(root, "rev-parse", "HEAD"))
+    run(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    disambiguated = scan(root, linked=True)[0][0]
+    assert disambiguated.base == "refs/remotes/origin/main"
+    assert disambiguated.candidate
+
+
 def _init_bare_with_worktrees(workspace, name, monkeypatch, tmp_path, wt_parent=None):
     for key in list(os.environ):
         if key.startswith("GIT_"):
