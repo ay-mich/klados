@@ -17,6 +17,7 @@ from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
+from . import __version__
 from .inventory import GitError, git, local_upstreams, scan, scan_many
 
 app = typer.Typer(add_completion=False, pretty_exceptions_enable=False)
@@ -125,13 +126,15 @@ def render(c, trees, now, days=30, detail=False, summary=False, preview=False):
                 *[str(counts[k]) for k in keys],
             )
         c.print(t)
-        c.print("  Reasons to keep", style="bold")
-        for k, v in Counter(b for tree in trees for b in tree.blockers).most_common():
-            c.print(
-                Text.assemble(
-                    (f"  {k:<20}", "dim"), ("━" * min(v, 32), "cyan"), f"  {v}"
+        blockers = Counter(b for tree in trees for b in tree.blockers)
+        if blockers:
+            c.print("  Reasons to keep", style="bold")
+            for k, v in blockers.most_common():
+                c.print(
+                    Text.assemble(
+                        (f"  {k:<20}", "dim"), ("━" * min(v, 32), "cyan"), f"  {v}"
+                    )
                 )
-            )
     else:
         wide = c.width >= 86
         table = Table(
@@ -295,6 +298,12 @@ def remove(target, trees, base):
     print(f"Removed {path}. Branch retained.")
 
 
+def _version_callback(value: bool) -> None:
+    if value:
+        typer.echo(f"klados {__version__}")
+        raise typer.Exit()
+
+
 @app.command()
 def main(
     paths: list[Path] = typer.Argument(
@@ -335,7 +344,15 @@ def main(
     machine: bool = typer.Option(
         False, "--json", help="Print a machine-readable inventory."
     ),
-    no_color: bool = typer.Option(False, "--no-color"),
+    no_color: bool = typer.Option(False, "--no-color", help="Disable ANSI colors."),
+    version: bool = typer.Option(
+        False,
+        "--version",
+        "-V",
+        callback=_version_callback,
+        is_eager=True,
+        help="Show the version and exit.",
+    ),
 ):
     """Review Git worktrees across trusted local repositories. No fetch or automatic deletion."""
     try:
@@ -376,8 +393,13 @@ def main(
                 )
             )
         else:
+            disable_color = no_color or bool(os.environ.get("NO_COLOR"))
             render(
-                Console(color_system=None if no_color else "auto", highlight=False),
+                Console(
+                    color_system=None if disable_color else "auto",
+                    no_color=disable_color,
+                    highlight=False,
+                ),
                 trees,
                 now,
                 days,

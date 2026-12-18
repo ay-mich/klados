@@ -765,3 +765,104 @@ def test_scan_depth_discovers_nested_and_bare_without_following_symlinks(
     assert (top_repo / "nested-inside-repo").resolve() not in discovered_paths
     assert (external / "from-symlinked-org").resolve() not in discovered_paths
     assert (external / "symlinked-repo").resolve() not in discovered_paths
+
+
+def test_version_flag_and_package_metadata_fallback(tmp_path, monkeypatch):
+    import importlib
+    import importlib.metadata
+
+    from typer.testing import CliRunner
+
+    import klados
+    from klados import cli, inventory
+
+    assert klados.__version__ == importlib.metadata.version("klados")
+
+    def fail_git(*args, **kwargs):
+        pytest.fail("version flag must not invoke git")
+
+    monkeypatch.setattr(inventory, "git", fail_git)
+    monkeypatch.setattr(cli, "git", fail_git)
+
+    runner = CliRunner()
+    for flag in ("--version", "-V"):
+        result = runner.invoke(cli.app, [str(tmp_path / "missing"), flag])
+        assert result.exit_code == 0, result.output
+        assert result.output.strip() == f"klados {klados.__version__}"
+
+    def missing_package(name):
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(importlib.metadata, "version", missing_package)
+    reloaded = importlib.reload(klados)
+    try:
+        assert reloaded.__version__ == "0.0.0"
+    finally:
+        monkeypatch.undo()
+        importlib.reload(klados)
+
+
+@pytest.mark.parametrize(
+    ("env_overrides", "args", "expect_ansi"),
+    [
+        ({"FORCE_COLOR": "1", "TERM": "xterm-256color"}, [], True),
+        (
+            {"FORCE_COLOR": "1", "TERM": "xterm-256color", "NO_COLOR": ""},
+            [],
+            True,
+        ),
+        (
+            {"FORCE_COLOR": "1", "TERM": "xterm-256color", "NO_COLOR": "1"},
+            [],
+            False,
+        ),
+        (
+            {"FORCE_COLOR": "1", "TERM": "xterm-256color", "NO_COLOR": "0"},
+            [],
+            False,
+        ),
+        (
+            {"FORCE_COLOR": "1", "TERM": "xterm-256color"},
+            ["--no-color"],
+            False,
+        ),
+    ],
+)
+def test_no_color_env_and_flag_disable_ansi_codes(
+    repo, monkeypatch, env_overrides, args, expect_ansi
+):
+    from typer.testing import CliRunner
+
+    from klados.cli import app
+
+    root, _ = repo
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    result = CliRunner().invoke(
+        app,
+        [str(root), "--stats", *args],
+        env=env_overrides,
+        color=True,
+    )
+    assert result.exit_code == 0, result.output
+    assert ("\x1b[" in result.output) is expect_ansi
+
+
+def test_stats_omits_reasons_to_keep_when_no_blockers(repo, monkeypatch):
+    from typer.testing import CliRunner
+
+    from klados.cli import app
+
+    root, _ = repo
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    runner = CliRunner()
+
+    with_blockers = runner.invoke(app, [str(root), "--stats"])
+    assert with_blockers.exit_code == 0, with_blockers.output
+    assert "Reasons to keep" in with_blockers.output
+
+    without_blockers = runner.invoke(app, [str(root), "--linked", "--stats"])
+    assert without_blockers.exit_code == 0, without_blockers.output
+    assert "api" in without_blockers.output
+    assert "No matching worktrees." not in without_blockers.output
+    assert "Reasons to keep" not in without_blockers.output

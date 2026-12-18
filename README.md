@@ -61,7 +61,7 @@ upstream ref, and all four fields are null when tracking is not configured
 or unavailable. The existing `ahead`/`behind` fields still compare to the
 selected base. Upstream state never changes cleanup eligibility.
 
-Combine filters to narrow the report. Use `--no-color` for plain text. No GitHub account, sign-in, database or background service is required.
+Combine filters to narrow the report. Use `--no-color` (or set `NO_COLOR`) for plain text, and `--version` (`-V`) to print the installed version. No GitHub account, sign-in, database or background service is required.
 
 ## Reading the dashboard
 
