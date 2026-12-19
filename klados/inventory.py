@@ -169,6 +169,8 @@ class Tree:
     upstream_gone: bool | None = None
     upstream_ahead: int | None = None
     upstream_behind: int | None = None
+    lock_reason: str | None = None
+    prunable_reason: str | None = None
 
 
 def local_upstreams(trees):
@@ -249,6 +251,8 @@ def inspect(root, registry, base, record, primary):
         base_name,
         base_sha,
         primary=primary,
+        lock_reason=record.get("locked") or None,
+        prunable_reason=record.get("prunable") or None,
     )
     reasons = tree.blockers
     if primary:
