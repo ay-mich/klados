@@ -237,7 +237,7 @@ def render(c, trees, now, days=30, detail=False, summary=False, preview=False):
 
 def check_contents(path):
     """Git can overlook empty directories or inaccessible, ignored content."""
-    tracked = set(git(path, "ls-files", "-z").rstrip("\0").split("\0"))
+    tracked = {item for item in git(path, "ls-files", "-z").split("\0") if item}
 
     def fail(error):
         raise error
