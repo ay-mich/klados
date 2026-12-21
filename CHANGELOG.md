@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Add JSON output schema contract, CLI flag validation, terminal width, and partial-error exit code regression tests.
+- Harden `check_contents` empty `ls-files -z` handling and expand fail-closed blocker and removal regression tests.
 - Surface optional `lock_reason` and `prunable_reason` metadata from Git worktrees in `--details` and `--json`.
 - Honor the `NO_COLOR` environment variable, add `--version` (`-V`), and omit the empty `Reasons to keep` heading in `--stats` when there are no blockers.
 - Discover bare Git repositories with linked worktrees and add `--depth` for scanning nested workspace directories without following directory symlinks.

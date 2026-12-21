@@ -868,6 +868,249 @@ def test_stats_omits_reasons_to_keep_when_no_blockers(repo, monkeypatch):
     assert "Reasons to keep" not in without_blockers.output
 
 
+def test_empty_commit_worktree_is_candidate_and_removable(tmp_path, monkeypatch):
+    from klados import cli
+    from klados.inventory import GitError, git
+
+    for key in list(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "empty"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+    root = tmp_path / "empty-repo"
+    root.mkdir()
+    run(root, "init", "-b", "main")
+    run(root, "config", "user.name", "Tests")
+    run(root, "config", "user.email", "tests@example.invalid")
+    run(root, "commit", "--allow-empty", "-m", "empty root")
+
+    linked = tmp_path / "empty-linked"
+    run(root, "worktree", "add", "-b", "topic/empty", str(linked))
+    assert git(linked, "ls-files", "-z") == ""
+
+    extra = linked / "stray"
+    extra.write_text("keep")
+    with pytest.raises(GitError, match="Extra files found"):
+        cli.check_contents(linked)
+    extra.unlink()
+
+    cli.check_contents(linked)
+    trees, errors = scan(root)
+    assert not errors
+    linked_tree = next(t for t in trees if Path(t.path).resolve() == linked.resolve())
+    assert linked_tree.candidate
+
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _: str(linked.resolve()))
+    cli.remove(linked, trees, None)
+    assert not linked.exists()
+    assert run(root, "rev-parse", "topic/empty")
+
+
+def test_unborn_worktree_blocks_cleanup_and_removal(repo, tmp_path, monkeypatch):
+    from klados import cli
+    from klados.inventory import GitError
+
+    root, _ = repo
+    unborn = tmp_path / "unborn-tree"
+    run(root, "worktree", "add", "--orphan", "-b", "topic/unborn", str(unborn))
+
+    trees, errors = scan(root)
+    assert not errors
+    tree = next(t for t in trees if Path(t.path).resolve() == unborn.resolve())
+    assert "unborn" in tree.blockers
+    assert tree.merged is None
+    assert not tree.candidate
+
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("unexpected prompt"))
+    with pytest.raises(GitError):
+        cli.remove(unborn, trees, None)
+    assert unborn.exists()
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_blocker"),
+    [
+        ("local-refs", "local refs"),
+        ("local-config", "local config"),
+        ("grafts", "grafts"),
+        ("tracked-symlink", "special index"),
+        ("submodule", "special index"),
+        ("mount", "mount"),
+    ],
+)
+def test_fail_closed_inventory_blockers_prevent_removal(
+    repo, tmp_path, monkeypatch, case, expected_blocker
+):
+    from klados import cli, inventory
+    from klados.inventory import GitError
+
+    root, linked = repo
+    metadata = Path(run(linked, "rev-parse", "--absolute-git-dir"))
+
+    if case == "local-refs":
+        run(linked, "update-ref", "refs/worktree/pinned", "HEAD")
+    elif case == "local-config":
+        (metadata / "config.worktree").write_text("[core]\n")
+    elif case == "grafts":
+        info_dir = root / ".git" / "info"
+        info_dir.mkdir(exist_ok=True)
+        (info_dir / "grafts").write_text("")
+    elif case == "tracked-symlink":
+        (linked / "sym").symlink_to("file")
+        run(linked, "add", "sym")
+        run(linked, "commit", "-m", "add symlink")
+        run(root, "merge", "--ff-only", "codex/topic")
+    elif case == "submodule":
+        sub = tmp_path / "sub-origin"
+        sub.mkdir()
+        run(sub, "init", "-b", "main")
+        run(sub, "config", "user.name", "Tests")
+        run(sub, "config", "user.email", "tests@example.invalid")
+        (sub / "mod.txt").write_text("sub")
+        run(sub, "add", ".")
+        run(sub, "commit", "-m", "sub init")
+        sub_sha = run(sub, "rev-parse", "HEAD")
+        run(linked, "update-index", "--add", "--cacheinfo", f"160000,{sub_sha},vendor")
+        (linked / "vendor").mkdir()
+        run(linked, "commit", "-m", "add gitlink")
+        run(root, "merge", "--ff-only", "codex/topic")
+    elif case == "mount":
+        real_ismount = inventory.os.path.ismount
+        monkeypatch.setattr(
+            inventory.os.path,
+            "ismount",
+            lambda p: Path(p).resolve() == linked.resolve() or real_ismount(p),
+        )
+
+    trees, errors = scan(root)
+    assert not errors
+    tree = next(t for t in trees if Path(t.path).resolve() == linked.resolve())
+    assert expected_blocker in tree.blockers
+    assert not tree.candidate
+
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("unexpected prompt"))
+    with pytest.raises(GitError):
+        cli.remove(linked, trees, None)
+    assert linked.exists()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "nested-empty-dir",
+        "symlink-file",
+        "symlink-dir",
+        "tracked-symlink",
+        "submodule-dir",
+        "nested-extra-file",
+        "mount-point",
+    ],
+)
+def test_check_contents_rejects_unsafe_entries(repo, tmp_path, monkeypatch, case):
+    from klados import cli
+    from klados.inventory import GitError
+
+    root, linked = repo
+    if case == "nested-empty-dir":
+        (linked / "a" / "b" / "c").mkdir(parents=True)
+        expected = "empty directories"
+    elif case == "symlink-file":
+        (linked / "link").symlink_to(linked / "file")
+        expected = "symlinks or mount points"
+    elif case == "symlink-dir":
+        outside = tmp_path / "outside-dir"
+        outside.mkdir()
+        (linked / "dir-link").symlink_to(outside)
+        expected = "symlinks or mount points"
+    elif case == "tracked-symlink":
+        (linked / "tracked-link").symlink_to("file")
+        run(linked, "add", "tracked-link")
+        run(linked, "commit", "-m", "tracked symlink")
+        expected = "symlinks or mount points"
+    elif case == "submodule-dir":
+        sub_dir = linked / "vendor"
+        sub_dir.mkdir()
+        (sub_dir / ".git").write_text("gitdir: ../.git/modules/vendor\n")
+        expected = "Extra files found"
+    elif case == "nested-extra-file":
+        (linked / "cache").mkdir()
+        (linked / "cache" / "ignored.log").write_text("log")
+        expected = "Extra files found"
+    elif case == "mount-point":
+        target = linked / "file"
+        real_ismount = cli.os.path.ismount
+        monkeypatch.setattr(
+            cli.os.path,
+            "ismount",
+            lambda p: Path(p) == target or real_ismount(p),
+        )
+        expected = "symlinks or mount points"
+
+    with pytest.raises(GitError, match=expected):
+        cli.check_contents(linked)
+
+
+def test_check_contents_rejects_unreadable_directory(repo, monkeypatch):
+    from klados import cli
+
+    _, linked = repo
+    real_scandir = os.scandir
+
+    def deny_access(path):
+        if Path(path) == linked:
+            raise PermissionError("denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", deny_access)
+    with pytest.raises(PermissionError):
+        cli.check_contents(linked)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows forbids tabs in filenames")
+def test_remove_rejects_control_characters_in_path_before_confirmation(
+    tmp_path, monkeypatch
+):
+    from klados import cli
+    from klados.inventory import GitError
+
+    for key in list(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "empty"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    run(root, "init", "-b", "main")
+    run(root, "config", "user.name", "Tests")
+    run(root, "config", "user.email", "tests@example.invalid")
+    (root / "file").write_text("first")
+    run(root, "add", ".")
+    run(root, "commit", "-m", "initial")
+
+    weird = tmp_path / "wt\tcontrol"
+    run(root, "worktree", "add", "-b", "topic/control", str(weird))
+
+    trees, errors = scan(root)
+    assert not errors
+    tree = next(t for t in trees if Path(t.path).resolve() == weird.resolve())
+    assert tree.candidate
+
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("unexpected prompt"))
+    with pytest.raises(GitError, match="control characters"):
+        cli.remove(weird, trees, None)
+    assert weird.exists()
+
+
 def test_lock_and_prunable_reasons_in_details_and_json(repo, tmp_path, monkeypatch):
     import json
 
