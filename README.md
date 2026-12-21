@@ -47,7 +47,7 @@ Run Klados inside a repository or pass one or more repositories or project direc
 | `klados ~/code --depth 2` | Search nested directories such as `org/repo` without following symlinks |
 | `klados ~/code --linked` | Extra worktrees only, skipping primary checkouts |
 | `klados ~/code --stats` | Counts by project and reasons for keeping worktrees |
-| `klados --details` | Paths, commit IDs, bases, upstream tracking and UTC dates |
+| `klados --details` | Paths, commit IDs, bases, upstream tracking, lock/prunable reasons and UTC dates |
 | `klados --merged --base origin/main` | Tips reachable from the local copy of origin/main |
 | `klados --stale --days 14` | Worktrees with no recorded HEAD activity for at least two weeks |
 | `klados --safe` | Clean, merged linked checkouts that pass the inventory checks |

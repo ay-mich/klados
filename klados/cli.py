@@ -206,6 +206,20 @@ def render(c, trees, now, days=30, detail=False, summary=False, preview=False):
                             style="dim",
                         )
                     )
+                if detail and t.lock_reason is not None:
+                    c.print(
+                        Text(
+                            f"  locked  ·  {literal(t.lock_reason)}",
+                            style="dim",
+                        )
+                    )
+                if detail and t.prunable_reason is not None:
+                    c.print(
+                        Text(
+                            f"  prunable  ·  {literal(t.prunable_reason)}",
+                            style="dim",
+                        )
+                    )
                 if not wide and t.ahead is not None:
                     c.print(f"  {t.ahead} ahead  ·  {t.behind} behind", style="dim")
         elif trees:
