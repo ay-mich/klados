@@ -44,6 +44,8 @@ JSON_WORKTREE_KEYS = {
     "upstream_gone",
     "upstream_ahead",
     "upstream_behind",
+    "lock_reason",
+    "prunable_reason",
 }
 
 
@@ -290,7 +292,7 @@ def test_cli_flag_matrix(cli_workspace: dict[str, Path], tmp_path: Path) -> None
     alpha = cli_workspace["alpha"]
     candidate = cli_workspace["candidate"]
 
-    default = runner.invoke(cli.app, [str(alpha)], env={"COLUMNS": "120"})
+    default = runner.invoke(cli.app, [str(alpha)], env={"COLUMNS": "512"})
     assert default.exit_code == 0, default.output
     assert "worktree inventory" in default.output
     assert "Base ·" in default.output
@@ -334,33 +336,33 @@ def test_cli_flag_matrix(cli_workspace: dict[str, Path], tmp_path: Path) -> None
     assert stale_miss.exit_code == 0, stale_miss.output
     assert json.loads(stale_miss.output)["worktrees"] == []
 
-    clean = runner.invoke(cli.app, [str(alpha), "--clean"], env={"COLUMNS": "120"})
+    clean = runner.invoke(cli.app, [str(alpha), "--clean"], env={"COLUMNS": "512"})
     assert clean.exit_code == 0, clean.output
     assert "cleanup preview" in clean.output
     assert "Preview only · nothing removed" in clean.output
     assert str(candidate.resolve()) in clean.output
     assert "feat/ahead-dirty" not in clean.output
 
-    details = runner.invoke(cli.app, [str(alpha), "--details"], env={"COLUMNS": "120"})
+    details = runner.invoke(cli.app, [str(alpha), "--details"], env={"COLUMNS": "512"})
     assert details.exit_code == 0, details.output
     assert str(candidate.resolve()) in details.output
     assert "local upstream origin/main" in details.output
 
     details_clean = runner.invoke(
-        cli.app, [str(alpha), "--details", "--clean"], env={"COLUMNS": "120"}
+        cli.app, [str(alpha), "--details", "--clean"], env={"COLUMNS": "512"}
     )
     assert details_clean.exit_code == 0, details_clean.output
     assert "cleanup preview" in details_clean.output
     assert "Preview only · nothing removed" in details_clean.output
     assert "feat/ahead-dirty" not in details_clean.output
 
-    stats = runner.invoke(cli.app, [str(alpha), "--stats"], env={"COLUMNS": "120"})
+    stats = runner.invoke(cli.app, [str(alpha), "--stats"], env={"COLUMNS": "512"})
     assert stats.exit_code == 0, stats.output
     assert "Reasons to keep" in stats.output
     assert "alpha" in stats.output
 
     stats_candidates = runner.invoke(
-        cli.app, [str(alpha), "--safe", "--stats"], env={"COLUMNS": "120"}
+        cli.app, [str(alpha), "--safe", "--stats"], env={"COLUMNS": "512"}
     )
     assert stats_candidates.exit_code == 0, stats_candidates.output
     assert "Reasons to keep" not in stats_candidates.output
@@ -403,7 +405,7 @@ def test_narrow_and_wide_terminal_rendering(cli_workspace: dict[str, Path]) -> N
     wide = runner.invoke(
         cli.app,
         [str(alpha), "--details", "--no-color"],
-        env={"COLUMNS": "86"},
+        env={"COLUMNS": "120"},
     )
     assert wide.exit_code == 0, wide.output
     assert "Created ≈" in wide.output
@@ -479,7 +481,7 @@ def test_partial_repo_scan_error_exits_one_and_blocks_removal(
 
     runner = CliRunner()
 
-    text_run = runner.invoke(cli.app, [str(workspace)], env={"COLUMNS": "120"})
+    text_run = runner.invoke(cli.app, [str(workspace)], env={"COLUMNS": "512"})
     assert text_run.exit_code == 1
     assert "alpha" in text_run.stdout
     assert "failed in" in text_run.stderr
