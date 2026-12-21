@@ -866,3 +866,86 @@ def test_stats_omits_reasons_to_keep_when_no_blockers(repo, monkeypatch):
     assert "api" in without_blockers.output
     assert "No matching worktrees." not in without_blockers.output
     assert "Reasons to keep" not in without_blockers.output
+
+
+def test_lock_and_prunable_reasons_in_details_and_json(repo, tmp_path, monkeypatch):
+    import json
+
+    from typer.testing import CliRunner
+
+    from klados.cli import app
+    from klados.inventory import inspect
+
+    root, linked = repo
+    locked_with_reason = tmp_path / "locked-reason"
+    locked_plain = tmp_path / "locked-plain"
+    prunable = tmp_path / "prunable-tree"
+    run(root, "worktree", "add", "-b", "topic/locked-reason", str(locked_with_reason))
+    run(root, "worktree", "add", "-b", "topic/locked-plain", str(locked_plain))
+    run(root, "worktree", "add", "-b", "topic/prunable", str(prunable))
+
+    run(
+        root,
+        "worktree",
+        "lock",
+        "--reason",
+        "hold\x1b[31m for backup",
+        str(locked_with_reason),
+    )
+    run(root, "worktree", "lock", str(locked_plain))
+    shutil.rmtree(prunable)
+
+    trees, errors = scan(root)
+    assert not errors
+    by_branch = {t.branch: t for t in trees}
+
+    assert by_branch["codex/topic"].lock_reason is None
+    assert by_branch["codex/topic"].prunable_reason is None
+    assert by_branch["topic/locked-reason"].lock_reason == "hold\x1b[31m for backup"
+    assert by_branch["topic/locked-reason"].prunable_reason is None
+    assert not by_branch["topic/locked-reason"].candidate
+    assert by_branch["topic/locked-plain"].lock_reason is None
+    assert "locked" in by_branch["topic/locked-plain"].blockers
+    assert by_branch["topic/prunable"].prunable_reason
+    assert "prunable" in by_branch["topic/prunable"].blockers
+    assert not by_branch["topic/prunable"].candidate
+
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    runner = CliRunner()
+    json_result = runner.invoke(app, [str(root), "--json"])
+    assert json_result.exit_code == 0, json_result.output
+    json_by_branch = {
+        row["branch"]: row for row in json.loads(json_result.output)["worktrees"]
+    }
+    assert json_by_branch["codex/topic"]["lock_reason"] is None
+    assert json_by_branch["codex/topic"]["prunable_reason"] is None
+    assert (
+        json_by_branch["topic/locked-reason"]["lock_reason"]
+        == "hold\x1b[31m for backup"
+    )
+    assert json_by_branch["topic/locked-plain"]["lock_reason"] is None
+    assert (
+        json_by_branch["topic/prunable"]["prunable_reason"]
+        == by_branch["topic/prunable"].prunable_reason
+    )
+
+    details_result = runner.invoke(
+        app, [str(root), "--details", "--no-color"], terminal_width=140
+    )
+    assert details_result.exit_code == 0, details_result.output
+    assert "locked  ·  hold?[31m for backup" in details_result.output
+    assert "\x1b" not in details_result.output
+    assert (
+        f"prunable  ·  {by_branch['topic/prunable'].prunable_reason}"
+        in details_result.output
+    )
+
+    synthetic = inspect(
+        root,
+        root / ".git",
+        (None, None, None, "no base"),
+        {"worktree": str(prunable), "prunable": "missing\ndir"},
+        primary=False,
+    )
+    assert synthetic.prunable_reason == "missing\ndir"
+    assert synthetic.lock_reason is None
