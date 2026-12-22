@@ -228,22 +228,28 @@ def test_json_schema_contract_across_states(
 
 
 @pytest.mark.parametrize(
-    "incompatible_flag",
+    "incompatible_flags",
     [
-        "--json",
-        "--clean",
-        "--stats",
-        "--safe",
-        "--stale",
-        "--merged",
-        "--details",
-        "--linked",
+        ["--json"],
+        ["--clean"],
+        ["--stats"],
+        ["--safe"],
+        ["--stale"],
+        ["--merged"],
+        ["--unmerged"],
+        ["--dirty"],
+        ["--locked"],
+        ["--missing"],
+        ["--repo", "alpha"],
+        ["--branch", "feat/*"],
+        ["--details"],
+        ["--linked"],
     ],
 )
 def test_remove_rejects_incompatible_display_and_filter_flags(
     cli_workspace: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,
-    incompatible_flag: str,
+    incompatible_flags: list[str],
 ) -> None:
     def fail_remove(*args, **kwargs):
         pytest.fail("remove() must not run when incompatible flags are supplied")
@@ -252,7 +258,7 @@ def test_remove_rejects_incompatible_display_and_filter_flags(
     candidate = cli_workspace["candidate"]
     result = CliRunner().invoke(
         cli.app,
-        [str(cli_workspace["alpha"]), "--remove", str(candidate), incompatible_flag],
+        [str(cli_workspace["alpha"]), "--remove", str(candidate), *incompatible_flags],
     )
     assert result.exit_code == 1
     assert "Use --remove separately from display and filter options." in result.stderr
@@ -540,3 +546,155 @@ def test_partial_worktree_inspection_failure_exits_one_and_blocks_removal(
     assert remove_run.exit_code == 1
     assert "Incomplete inventory" in remove_run.stderr
     assert cli_workspace["candidate"].exists()
+
+
+def test_status_and_glob_filters_compose_across_outputs(
+    cli_workspace: dict[str, Path],
+    tmp_path: Path,
+) -> None:
+    import shutil
+
+    runner = CliRunner()
+    workspace = cli_workspace["workspace"]
+    alpha = cli_workspace["alpha"]
+
+    ignored_only = tmp_path / "trees" / "alpha-ignored"
+    run_git(alpha, "worktree", "add", "-b", "chore/ignored-only", str(ignored_only))
+    (ignored_only / "ignored").mkdir()
+    (ignored_only / "ignored" / "cache.txt").write_text("cached\n")
+    set_reflog_timestamp(ignored_only, FIXED_NOW - 5 * 86400)
+
+    locked_tree = tmp_path / "trees" / "alpha-locked"
+    run_git(alpha, "worktree", "add", "-b", "codex/locked-merged", str(locked_tree))
+    run_git(alpha, "worktree", "lock", str(locked_tree))
+    set_reflog_timestamp(locked_tree, FIXED_NOW - 40 * 86400)
+
+    missing_tree = tmp_path / "trees" / "alpha-missing"
+    run_git(alpha, "worktree", "add", "-b", "codex/missing-tree", str(missing_tree))
+    shutil.rmtree(missing_tree)
+
+    beta = workspace / "beta"
+    init_repo(beta, commit_date="2027-01-01T00:00:00Z")
+    set_reflog_timestamp(beta, FIXED_NOW - 3 * 86400)
+
+    beta_staged = tmp_path / "trees" / "beta-staged"
+    run_git(beta, "worktree", "add", "-b", "codex/staged-only", str(beta_staged))
+    (beta_staged / "new.txt").write_text("staged\n")
+    run_git(beta_staged, "add", "new.txt")
+    set_reflog_timestamp(beta_staged, FIXED_NOW - 2 * 86400)
+
+    beta_unmerged = tmp_path / "trees" / "beta-unmerged"
+    run_git(beta, "worktree", "add", "-b", "feat/clean-unmerged", str(beta_unmerged))
+    (beta_unmerged / "tracked.txt").write_text("beta change\n")
+    run_git(beta_unmerged, "commit", "-am", "beta ahead")
+    set_reflog_timestamp(beta_unmerged, FIXED_NOW - 35 * 86400)
+
+    def branches_for(*args: str) -> set[str]:
+        res = runner.invoke(cli.app, [str(workspace), *args, "--json"])
+        assert res.exit_code == 0, res.output
+        payload = json.loads(res.output)
+        assert_json_contract(payload)
+        return {row["branch"] for row in payload["worktrees"]}
+
+    # --dirty matches staged/modified/untracked worktrees, never ignored-only or clean ones
+    assert branches_for("--dirty") == {"feat/ahead-dirty", "codex/staged-only"}
+    assert "chore/ignored-only" not in branches_for("--dirty")
+
+    # --unmerged matches commits ahead of base (merged is False)
+    assert branches_for("--unmerged") == {"feat/ahead-dirty", "feat/clean-unmerged"}
+    assert branches_for("--unmerged", "--dirty") == {"feat/ahead-dirty"}
+    assert branches_for("--unmerged", "--stale", "--days", "30") == {
+        "feat/clean-unmerged"
+    }
+    # Unknown base yields merged=None, so --unmerged excludes it
+    base_missing = runner.invoke(
+        cli.app, [str(alpha), "--base", "missing", "--unmerged", "--json"]
+    )
+    assert base_missing.exit_code == 0, base_missing.output
+    assert json.loads(base_missing.output)["worktrees"] == []
+
+    # --locked and --missing isolate their respective states
+    assert branches_for("--locked") == {"codex/locked-merged"}
+    assert branches_for("--locked", "--merged", "--stale", "--days", "30") == {
+        "codex/locked-merged"
+    }
+    assert branches_for("--missing") == {"codex/missing-tree"}
+
+    # --repo matches project directory name (not parent path) and composes as OR when repeated
+    assert branches_for("--repo", "*work*") == set()
+    assert branches_for("--repo", "be*", "--linked") == {
+        "codex/staged-only",
+        "feat/clean-unmerged",
+    }
+    assert branches_for("--repo", "alpha", "--repo", "beta", "--dirty") == {
+        "feat/ahead-dirty",
+        "codex/staged-only",
+    }
+    assert branches_for("--repo", "*/workspace/beta", "--unmerged") == {
+        "feat/clean-unmerged"
+    }
+
+    # --branch matches globs and composes as OR when repeated
+    assert branches_for("--branch", "codex/*") == {
+        "codex/locked-merged",
+        "codex/missing-tree",
+        "codex/staged-only",
+    }
+    assert branches_for("--branch", "codex/*", "--branch", "feat/clean-*") == {
+        "codex/locked-merged",
+        "codex/missing-tree",
+        "codex/staged-only",
+        "feat/clean-unmerged",
+    }
+    assert branches_for("--repo", "alpha", "--branch", "codex/*", "--locked") == {
+        "codex/locked-merged"
+    }
+
+    # Uniform behavior across terminal table, --stats, --clean, and --json
+    table_res = runner.invoke(
+        cli.app,
+        [str(workspace), "--repo", "beta", "--unmerged", "--no-color"],
+        env={"COLUMNS": "512"},
+    )
+    assert table_res.exit_code == 0, table_res.output
+    assert "feat/clean-unmerged" in table_res.output
+    assert "codex/staged-only" not in table_res.output
+    assert "feat/ahead-dirty" not in table_res.output
+
+    stats_res = runner.invoke(
+        cli.app,
+        [str(workspace), "--branch", "codex/*", "--locked", "--stats", "--no-color"],
+        env={"COLUMNS": "512"},
+    )
+    assert stats_res.exit_code == 0, stats_res.output
+    assert "1 repo  ·  1 tree" in stats_res.output
+    assert "Reasons to keep" in stats_res.output
+    assert "locked" in stats_res.output
+    assert "beta" not in stats_res.output
+
+    clean_res = runner.invoke(
+        cli.app,
+        [str(workspace), "--repo", "alpha", "--branch", "feat/*", "--clean"],
+        env={"COLUMNS": "512"},
+    )
+    assert clean_res.exit_code == 0, clean_res.output
+    assert "cleanup preview" in clean_res.output
+    assert str(cli_workspace["candidate"].resolve()) in clean_res.output
+    assert "feat/ahead-dirty" not in clean_res.output
+
+    json_res = runner.invoke(
+        cli.app,
+        [str(workspace), "--repo", "alpha", "--dirty", "--json"],
+    )
+    assert json_res.exit_code == 0, json_res.output
+    json_payload = json.loads(json_res.output)
+    assert_json_contract(json_payload)
+    assert json_payload["stats"] == {
+        "repositories": 1,
+        "worktrees": 1,
+        "merged": 0,
+        "unmerged": 1,
+        "candidates": 0,
+        "changed": 1,
+        "stale": 0,
+    }
