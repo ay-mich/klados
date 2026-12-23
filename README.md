@@ -49,6 +49,9 @@ Run Klados inside a repository or pass one or more repositories or project direc
 | `klados ~/code --stats` | Counts by project and reasons for keeping worktrees |
 | `klados --details` | Paths, commit IDs, bases, upstream tracking, lock/prunable reasons and UTC dates |
 | `klados --merged --base origin/main` | Tips reachable from the local copy of origin/main |
+| `klados --dirty --unmerged` | Worktrees with uncommitted changes and commits ahead of base |
+| `klados --locked` / `--missing` | Locked worktrees or registered checkouts missing on disk |
+| `klados ~/code --repo "app-*" --branch "feat/*"` | Filter by project name (or path) and branch glob patterns |
 | `klados --stale --days 14` | Worktrees with no recorded HEAD activity for at least two weeks |
 | `klados --safe` | Clean, merged linked checkouts that pass the inventory checks |
 | `klados ~/code --linked --stale --clean` | Paths of quiet candidates, without removing anything |
@@ -62,7 +65,7 @@ upstream ref, and all four fields are null when tracking is not configured
 or unavailable. The existing `ahead`/`behind` fields still compare to the
 selected base. Upstream state never changes cleanup eligibility.
 
-Combine filters to narrow the report. Use `--sort` (`age`, `ahead`, `behind`, `branch`, `repo`, `files`, `created`) and `--reverse` to reorder results while keeping unknown values last. Use `--no-color` (or set `NO_COLOR`) for plain text, and `--version` (`-V`) to print the installed version. No GitHub account, sign-in, database or background service is required.
+Combine filters (`--linked`, `--merged`, `--unmerged`, `--dirty`, `--locked`, `--missing`, `--stale`, `--safe`, and repeatable `--repo` and `--branch` globs) to narrow the report. Use `--sort` (`age`, `ahead`, `behind`, `branch`, `repo`, `files`, `created`) and `--reverse` to reorder results while keeping unknown values last. Use `--no-color` (or set `NO_COLOR`) for plain text, and `--version` (`-V`) to print the installed version. No GitHub account, sign-in, database or background service is required.
 
 ## Reading the dashboard
 

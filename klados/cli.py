@@ -8,6 +8,7 @@ from collections import Counter
 from dataclasses import asdict
 from datetime import UTC, datetime
 from enum import StrEnum
+from fnmatch import fnmatchcase
 from pathlib import Path
 from unicodedata import category
 
@@ -373,6 +374,53 @@ def remove(target, trees, base):
     print(f"Removed {path}. Branch retained.")
 
 
+def match_repo(repo_path: str, pattern: str) -> bool:
+    """Match a repository path by project directory name, or full path when patterned."""
+    if "/" in pattern or os.sep in pattern:
+        return fnmatchcase(Path(repo_path).as_posix(), pattern) or fnmatchcase(
+            repo_path, pattern
+        )
+    return fnmatchcase(Path(repo_path).name, pattern)
+
+
+def matches_filters(
+    tree,
+    now: int,
+    days: int,
+    *,
+    merged: bool = False,
+    unmerged: bool = False,
+    safe: bool = False,
+    clean: bool = False,
+    stale: bool = False,
+    dirty: bool = False,
+    locked: bool = False,
+    missing: bool = False,
+    repos: list[str] | None = None,
+    branches: list[str] | None = None,
+) -> bool:
+    """Return True when a worktree satisfies all active CLI filters."""
+    if merged and not tree.merged:
+        return False
+    if unmerged and tree.merged is not False:
+        return False
+    if (safe or clean) and not tree.candidate:
+        return False
+    if stale and (tree.last is None or now - tree.last < days * 86400):
+        return False
+    if dirty and not (tree.staged or tree.modified or tree.untracked):
+        return False
+    if locked and "locked" not in tree.blockers:
+        return False
+    if missing and "missing" not in tree.blockers:
+        return False
+    if repos and not any(match_repo(tree.repo, pat) for pat in repos):
+        return False
+    if branches and not any(fnmatchcase(tree.branch, pat) for pat in branches):
+        return False
+    return True
+
+
 def _version_callback(value: bool) -> None:
     if value:
         typer.echo(f"klados {__version__}")
@@ -393,6 +441,24 @@ def main(
     ),
     merged: bool = typer.Option(
         False, "--merged", help="Only tips reachable from the base."
+    ),
+    unmerged: bool = typer.Option(
+        False, "--unmerged", help="Only tips ahead of the base."
+    ),
+    dirty: bool = typer.Option(
+        False,
+        "--dirty",
+        help="Only worktrees with staged, modified, or untracked files.",
+    ),
+    locked: bool = typer.Option(False, "--locked", help="Only locked worktrees."),
+    missing: bool = typer.Option(
+        False, "--missing", help="Only worktrees whose checkout directory is missing."
+    ),
+    repo: list[str] = typer.Option(
+        None, "--repo", help="Filter by repository name or path glob (repeatable)."
+    ),
+    branch: list[str] = typer.Option(
+        None, "--branch", help="Filter by branch name glob (repeatable)."
     ),
     safe: bool = typer.Option(False, "--safe", help="Show cleanup candidates only."),
     stale: bool = typer.Option(False, "--stale", help="Filter by last HEAD activity."),
@@ -445,6 +511,12 @@ def main(
                 safe,
                 stale,
                 merged,
+                unmerged,
+                dirty,
+                locked,
+                missing,
+                repo,
+                branch,
                 details,
                 linked,
                 sort is not None,
@@ -467,9 +539,21 @@ def main(
         trees = [
             t
             for t in trees
-            if (not merged or t.merged)
-            and (not (safe or clean) or t.candidate)
-            and (not stale or (t.last is not None and now - t.last >= days * 86400))
+            if matches_filters(
+                t,
+                now,
+                days,
+                merged=merged,
+                unmerged=unmerged,
+                safe=safe,
+                clean=clean,
+                stale=stale,
+                dirty=dirty,
+                locked=locked,
+                missing=missing,
+                repos=repo,
+                branches=branch,
+            )
         ]
         trees = sort_trees(trees, sort, reverse, now)
         if machine or details:
