@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `--dirty`, `--unmerged`, `--locked`, and `--missing` status filters plus repeatable `--repo` and `--branch` glob filters across table, `--stats`, `--clean`, and `--json` outputs.
 - Add JSON output schema contract, CLI flag validation, terminal width, and partial-error exit code regression tests.
 - Harden `check_contents` empty `ls-files -z` handling and expand fail-closed blocker and removal regression tests.
 - Surface optional `lock_reason` and `prunable_reason` metadata from Git worktrees in `--details` and `--json`.
