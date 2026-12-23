@@ -1,5 +1,7 @@
 """Klados command line."""
 
+import csv
+import io
 import json
 import os
 import sys
@@ -43,6 +45,14 @@ def date(stamp):
     return datetime.fromtimestamp(stamp, UTC).strftime("%Y-%m-%d") if stamp else "—"
 
 
+def reason_text(tree):
+    if tree.candidate:
+        return "candidate"
+    if tree.primary and "inspection failed" not in tree.blockers:
+        return "primary"
+    return ", ".join(tree.blockers)
+
+
 def reason(tree):
     if tree.candidate:
         return Text("candidate", "bold green")
@@ -73,6 +83,150 @@ def stats(trees, now, days):
             t.last is not None and now - t.last >= days * 86400 for t in trees
         ),
     }
+
+
+def _strip_control_chars(value):
+    return "".join(c for c in str(value) if category(c) not in ("Cc", "Cf", "Cs"))
+
+
+def _csv_cell(value):
+    if value is None:
+        return ""
+    cleaned = _strip_control_chars(value)
+    if cleaned.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + cleaned
+    return cleaned
+
+
+def _markdown_cell(value):
+    return _strip_control_chars(value).replace("\\", "\\\\").replace("|", "\\|")
+
+
+def _base_name(tree):
+    return (
+        (tree.base or "unknown")
+        .removeprefix("refs/heads/")
+        .removeprefix("refs/remotes/")
+    )
+
+
+def _upstream_text(tree):
+    if tree.upstream is None:
+        return ""
+    if tree.upstream_gone:
+        return f"{tree.upstream} [gone]"
+    return (
+        f"{tree.upstream} ({tree.upstream_ahead} ahead / {tree.upstream_behind} behind)"
+    )
+
+
+def render_paths(trees):
+    return "\n".join(literal(t.path) for t in trees)
+
+
+def render_csv(trees):
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(
+        [
+            "repo",
+            "path",
+            "branch",
+            "head",
+            "base",
+            "created",
+            "last",
+            "ahead",
+            "behind",
+            "staged",
+            "modified",
+            "untracked",
+            "ignored",
+            "merged",
+            "candidate",
+            "primary",
+            "blockers",
+            "upstream",
+            "upstream_gone",
+            "upstream_ahead",
+            "upstream_behind",
+            "lock_reason",
+            "prunable_reason",
+        ]
+    )
+    for t in trees:
+        row = [
+            t.repo,
+            t.path,
+            t.branch,
+            t.head,
+            t.base,
+            "" if t.created is None else date(t.created),
+            "" if t.last is None else date(t.last),
+            t.ahead,
+            t.behind,
+            t.staged,
+            t.modified,
+            t.untracked,
+            t.ignored,
+            "" if t.merged is None else ("true" if t.merged else "false"),
+            "true" if t.candidate else "false",
+            "true" if t.primary else "false",
+            "; ".join(t.blockers),
+            t.upstream,
+            "" if t.upstream_gone is None else ("true" if t.upstream_gone else "false"),
+            t.upstream_ahead,
+            t.upstream_behind,
+            t.lock_reason,
+            t.prunable_reason,
+        ]
+        writer.writerow([_csv_cell(v) for v in row])
+    return buf.getvalue().rstrip("\n")
+
+
+def render_markdown(trees, now, detail=False):
+    headers = [
+        "Project",
+        "Branch",
+        "Created",
+        "HEAD",
+        "Ahead / Behind",
+        "Merged",
+        "Files",
+        "Review",
+    ]
+    if detail:
+        headers.extend(["Path", "Commit", "Base", "Upstream", "Lock", "Prunable"])
+    lines = [
+        "| " + " | ".join(headers) + " |",
+        "| " + " | ".join("---" for _ in headers) + " |",
+    ]
+    for t in trees:
+        merged_str = "yes" if t.merged else ("no" if t.merged is False else "—")
+        ahead_behind = f"{t.ahead} / {t.behind}" if t.ahead is not None else "—"
+        cells = [
+            Path(t.repo).name,
+            t.branch,
+            date(t.created),
+            age(t.last, now),
+            ahead_behind,
+            merged_str,
+            changes(t),
+            reason_text(t),
+        ]
+        if detail:
+            cells.extend(
+                [
+                    t.path,
+                    t.head[:9],
+                    _base_name(t),
+                    _upstream_text(t) or "—",
+                    t.lock_reason or "—",
+                    t.prunable_reason or "—",
+                ]
+            )
+        lines.append("| " + " | ".join(_markdown_cell(c) for c in cells) + " |")
+    return "\n".join(lines)
 
 
 def render(c, trees, now, days=30, detail=False, summary=False, preview=False):
@@ -358,6 +512,15 @@ def main(
     machine: bool = typer.Option(
         False, "--json", help="Print a machine-readable inventory."
     ),
+    paths_only: bool = typer.Option(
+        False, "--paths", help="Print one worktree path per line."
+    ),
+    csv_out: bool = typer.Option(
+        False, "--csv", help="Print a formula-safe CSV inventory."
+    ),
+    markdown: bool = typer.Option(
+        False, "--markdown", help="Print a Markdown table inventory."
+    ),
     no_color: bool = typer.Option(False, "--no-color", help="Disable ANSI colors."),
     version: bool = typer.Option(
         False,
@@ -370,8 +533,22 @@ def main(
 ):
     """Review Git worktrees across trusted local repositories. No fetch or automatic deletion."""
     try:
+        if sum([machine, paths_only, csv_out, markdown]) > 1:
+            raise GitError("Use only one of --json, --paths, --csv, or --markdown.")
         if target and any(
-            [machine, clean, summary, safe, stale, merged, details, linked]
+            [
+                machine,
+                paths_only,
+                csv_out,
+                markdown,
+                clean,
+                summary,
+                safe,
+                stale,
+                merged,
+                details,
+                linked,
+            ]
         ):
             raise GitError("Use --remove separately from display and filter options.")
         if summary and (clean or details):
@@ -393,7 +570,7 @@ def main(
             and (not (safe or clean) or t.candidate)
             and (not stale or (t.last is not None and now - t.last >= days * 86400))
         ]
-        if machine or details:
+        if machine or details or csv_out:
             local_upstreams(trees)
         if machine:
             typer.echo(
@@ -406,6 +583,19 @@ def main(
                     indent=2,
                 )
             )
+        elif paths_only:
+            if trees:
+                typer.echo(render_paths(trees))
+            for error in errors:
+                typer.echo(literal(error), err=True)
+        elif csv_out:
+            typer.echo(render_csv(trees))
+            for error in errors:
+                typer.echo(literal(error), err=True)
+        elif markdown:
+            typer.echo(render_markdown(trees, now, details))
+            for error in errors:
+                typer.echo(literal(error), err=True)
         else:
             disable_color = no_color or bool(os.environ.get("NO_COLOR"))
             render(
