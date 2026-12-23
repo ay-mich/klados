@@ -228,22 +228,24 @@ def test_json_schema_contract_across_states(
 
 
 @pytest.mark.parametrize(
-    "incompatible_flag",
+    "incompatible_args",
     [
-        "--json",
-        "--clean",
-        "--stats",
-        "--safe",
-        "--stale",
-        "--merged",
-        "--details",
-        "--linked",
+        ["--json"],
+        ["--clean"],
+        ["--stats"],
+        ["--safe"],
+        ["--stale"],
+        ["--merged"],
+        ["--details"],
+        ["--linked"],
+        ["--sort", "age"],
+        ["--reverse"],
     ],
 )
 def test_remove_rejects_incompatible_display_and_filter_flags(
     cli_workspace: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,
-    incompatible_flag: str,
+    incompatible_args: list[str],
 ) -> None:
     def fail_remove(*args, **kwargs):
         pytest.fail("remove() must not run when incompatible flags are supplied")
@@ -252,7 +254,7 @@ def test_remove_rejects_incompatible_display_and_filter_flags(
     candidate = cli_workspace["candidate"]
     result = CliRunner().invoke(
         cli.app,
-        [str(cli_workspace["alpha"]), "--remove", str(candidate), incompatible_flag],
+        [str(cli_workspace["alpha"]), "--remove", str(candidate), *incompatible_args],
     )
     assert result.exit_code == 1
     assert "Use --remove separately from display and filter options." in result.stderr
@@ -277,6 +279,7 @@ def test_stats_rejects_clean_and_details(
         ["--days", "-3"],
         ["--depth", "0"],
         ["--depth", "-1"],
+        ["--sort", "bogus"],
         ["--unknown-flag"],
     ],
 )
@@ -540,3 +543,212 @@ def test_partial_worktree_inspection_failure_exits_one_and_blocks_removal(
     assert remove_run.exit_code == 1
     assert "Incomplete inventory" in remove_run.stderr
     assert cli_workspace["candidate"].exists()
+
+
+def test_sort_keys_reverse_and_none_last(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clean_git_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(cli.time, "time", lambda: float(FIXED_NOW))
+
+    workspace = tmp_path / "workspace"
+    alpha = workspace / "alpha"
+    beta = workspace / "beta"
+    init_repo(alpha, commit_date="2027-01-01T00:00:00Z")
+    init_repo(beta, commit_date="2027-01-01T00:00:00Z")
+
+    # Advance alpha main so linked branches have distinct behind counts.
+    (alpha / "tracked.txt").write_text("main-v2\n")
+    run_git(alpha, "add", "tracked.txt")
+    run_git(alpha, "commit", "-m", "main v2")
+    (alpha / "tracked.txt").write_text("main-v3\n")
+    run_git(alpha, "add", "tracked.txt")
+    run_git(alpha, "commit", "-m", "main v3")
+    set_reflog_timestamp(alpha, FIXED_NOW - 2 * 86400)
+
+    # alpha/feat-oldest: 2 behind, 0 ahead, 0 files, age 20d, older created
+    oldest = tmp_path / "trees" / "alpha-oldest"
+    oldest.parent.mkdir(parents=True)
+    run_git(alpha, "worktree", "add", "-b", "feat/oldest", str(oldest), "HEAD~2")
+    set_reflog_timestamp(oldest, FIXED_NOW - 20 * 86400)
+
+    # alpha/feat-dirty: 1 behind, 2 ahead, 3 files, age 5d
+    dirty = tmp_path / "trees" / "alpha-dirty"
+    run_git(alpha, "worktree", "add", "-b", "feat/dirty", str(dirty), "HEAD~1")
+    for idx in range(2):
+        (dirty / f"c{idx}.txt").write_text(f"c{idx}\n")
+        run_git(dirty, "add", f"c{idx}.txt")
+        run_git(dirty, "commit", "-m", f"commit {idx}")
+    (dirty / "c0.txt").write_text("modified\n")
+    (dirty / "extra1.txt").write_text("u1\n")
+    (dirty / "extra2.txt").write_text("u2\n")
+    set_reflog_timestamp(dirty, FIXED_NOW - 5 * 86400)
+
+    # alpha/feat-missing: missing directory => None for created, last, ahead, behind, files
+    missing = tmp_path / "trees" / "alpha-missing"
+    run_git(alpha, "worktree", "add", "-b", "feat/missing", str(missing), "HEAD~1")
+    for root, dirs, files in os.walk(missing, topdown=False):
+        for name in files:
+            (Path(root) / name).unlink()
+        for name in dirs:
+            (Path(root) / name).rmdir()
+    missing.rmdir()
+
+    # beta/main: 0 behind, 0 ahead, 1 file, age 1d
+    (beta / "u.txt").write_text("u\n")
+    set_reflog_timestamp(beta, FIXED_NOW - 1 * 86400)
+
+    # Force deterministic distinct created timestamps directly via Synthetic reflogs
+    # (alpha main = -2d, oldest = -30d, dirty = -10d, beta main = -3d)
+    def set_first_and_last(wt: Path, first_ts: int, last_ts: int) -> None:
+        git_dir = Path(run_git(wt, "rev-parse", "--absolute-git-dir"))
+        head = run_git(wt, "rev-parse", "HEAD")
+        zero = "0" * 40
+        (git_dir / "logs" / "HEAD").write_text(
+            f"{zero} {head} Tests <tests@example.invalid> {first_ts} +0000\tcommit: init\n"
+            f"{head} {head} Tests <tests@example.invalid> {last_ts} +0000\tcommit: last\n",
+            encoding="utf-8",
+        )
+
+    set_first_and_last(alpha, FIXED_NOW - 40 * 86400, FIXED_NOW - 2 * 86400)
+    set_first_and_last(oldest, FIXED_NOW - 30 * 86400, FIXED_NOW - 20 * 86400)
+    set_first_and_last(dirty, FIXED_NOW - 10 * 86400, FIXED_NOW - 5 * 86400)
+    set_first_and_last(beta, FIXED_NOW - 15 * 86400, FIXED_NOW - 1 * 86400)
+
+    runner = CliRunner()
+
+    def order_for(*args: str) -> list[tuple[str, str]]:
+        res = runner.invoke(cli.app, [str(workspace), *args, "--json"])
+        assert res.exit_code == 0, res.output
+        payload = json.loads(res.output)
+        assert_json_contract(payload)
+        return [(Path(row["repo"]).name, row["branch"]) for row in payload["worktrees"]]
+
+    # Age ascending: beta/main (1d), alpha/main (2d), alpha/feat/dirty (5d), alpha/feat/oldest (20d), missing last
+    assert order_for("--sort", "age") == [
+        ("beta", "main"),
+        ("alpha", "main"),
+        ("alpha", "feat/dirty"),
+        ("alpha", "feat/oldest"),
+        ("alpha", "feat/missing"),
+    ]
+    # Age reversed: oldest present first, missing STILL last
+    assert order_for("--sort", "age", "--reverse") == [
+        ("alpha", "feat/oldest"),
+        ("alpha", "feat/dirty"),
+        ("alpha", "main"),
+        ("beta", "main"),
+        ("alpha", "feat/missing"),
+    ]
+
+    # Created ascending: oldest timestamp first, missing last
+    assert order_for("--sort", "created") == [
+        ("alpha", "main"),
+        ("alpha", "feat/oldest"),
+        ("beta", "main"),
+        ("alpha", "feat/dirty"),
+        ("alpha", "feat/missing"),
+    ]
+    assert order_for("--sort", "created", "--reverse") == [
+        ("alpha", "feat/dirty"),
+        ("beta", "main"),
+        ("alpha", "feat/oldest"),
+        ("alpha", "main"),
+        ("alpha", "feat/missing"),
+    ]
+
+    # Ahead ascending (tie-break: repo, branch) & reversed, missing last
+    assert order_for("--sort", "ahead") == [
+        ("alpha", "feat/oldest"),
+        ("alpha", "main"),
+        ("beta", "main"),
+        ("alpha", "feat/dirty"),
+        ("alpha", "feat/missing"),
+    ]
+    assert order_for("--sort", "ahead", "--reverse") == [
+        ("alpha", "feat/dirty"),
+        ("alpha", "feat/oldest"),
+        ("alpha", "main"),
+        ("beta", "main"),
+        ("alpha", "feat/missing"),
+    ]
+
+    # Behind ascending & reversed, missing last
+    assert order_for("--sort", "behind") == [
+        ("alpha", "main"),
+        ("beta", "main"),
+        ("alpha", "feat/dirty"),
+        ("alpha", "feat/oldest"),
+        ("alpha", "feat/missing"),
+    ]
+    assert order_for("--sort", "behind", "--reverse") == [
+        ("alpha", "feat/oldest"),
+        ("alpha", "feat/dirty"),
+        ("alpha", "main"),
+        ("beta", "main"),
+        ("alpha", "feat/missing"),
+    ]
+
+    # Files ascending (0, 0, 1, 3) & reversed (3, 1, 0, 0), missing last
+    assert order_for("--sort", "files") == [
+        ("alpha", "feat/oldest"),
+        ("alpha", "main"),
+        ("beta", "main"),
+        ("alpha", "feat/dirty"),
+        ("alpha", "feat/missing"),
+    ]
+    assert order_for("--sort", "files", "--reverse") == [
+        ("alpha", "feat/dirty"),
+        ("beta", "main"),
+        ("alpha", "feat/oldest"),
+        ("alpha", "main"),
+        ("alpha", "feat/missing"),
+    ]
+
+    # Branch ascending & reversed (tie-break on repo for 'main')
+    assert order_for("--sort", "branch") == [
+        ("alpha", "feat/dirty"),
+        ("alpha", "feat/missing"),
+        ("alpha", "feat/oldest"),
+        ("alpha", "main"),
+        ("beta", "main"),
+    ]
+    assert order_for("--sort", "branch", "--reverse") == [
+        ("alpha", "main"),
+        ("beta", "main"),
+        ("alpha", "feat/oldest"),
+        ("alpha", "feat/missing"),
+        ("alpha", "feat/dirty"),
+    ]
+
+    # Repo ascending & reversed (tie-break on branch)
+    assert order_for("--sort", "repo") == [
+        ("alpha", "feat/dirty"),
+        ("alpha", "feat/missing"),
+        ("alpha", "feat/oldest"),
+        ("alpha", "main"),
+        ("beta", "main"),
+    ]
+    assert order_for("--sort", "repo", "--reverse") == [
+        ("beta", "main"),
+        ("alpha", "feat/dirty"),
+        ("alpha", "feat/missing"),
+        ("alpha", "feat/oldest"),
+        ("alpha", "main"),
+    ]
+
+    # --reverse without --sort reverses discovery order
+    default_order = order_for()
+    assert order_for("--reverse") == list(reversed(default_order))
+
+    # Terminal output uses the same ordering
+    text_res = runner.invoke(
+        cli.app,
+        [str(workspace), "--sort", "age", "--reverse", "--no-color"],
+        env={"COLUMNS": "512"},
+    )
+    assert text_res.exit_code == 0, text_res.output
+    positions = [
+        text_res.output.index(b) for b in ("feat/oldest", "feat/dirty", "feat/missing")
+    ]
+    assert positions == sorted(positions)

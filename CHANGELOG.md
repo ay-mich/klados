@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `--sort` (`age`, `ahead`, `behind`, `branch`, `repo`, `files`, `created`) and `--reverse` ordering options with deterministic tie-breaking and `None`-last placement.
 - Add JSON output schema contract, CLI flag validation, terminal width, and partial-error exit code regression tests.
 - Harden `check_contents` empty `ls-files -z` handling and expand fail-closed blocker and removal regression tests.
 - Surface optional `lock_reason` and `prunable_reason` metadata from Git worktrees in `--details` and `--json`.

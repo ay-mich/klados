@@ -52,6 +52,7 @@ Run Klados inside a repository or pass one or more repositories or project direc
 | `klados --stale --days 14` | Worktrees with no recorded HEAD activity for at least two weeks |
 | `klados --safe` | Clean, merged linked checkouts that pass the inventory checks |
 | `klados ~/code --linked --stale --clean` | Paths of quiet candidates, without removing anything |
+| `klados ~/code --sort age --reverse` | Reorder by `age`, `ahead`, `behind`, `branch`, `repo`, `files` or `created` |
 | `klados ~/code --json` | Stats, worktree records and inspection errors for scripts |
 
 `--details` and `--json` show upstream tracking from local Git refs only.
@@ -61,7 +62,7 @@ upstream ref, and all four fields are null when tracking is not configured
 or unavailable. The existing `ahead`/`behind` fields still compare to the
 selected base. Upstream state never changes cleanup eligibility.
 
-Combine filters to narrow the report. Use `--no-color` (or set `NO_COLOR`) for plain text, and `--version` (`-V`) to print the installed version. No GitHub account, sign-in, database or background service is required.
+Combine filters to narrow the report. Use `--sort` (`age`, `ahead`, `behind`, `branch`, `repo`, `files`, `created`) and `--reverse` to reorder results while keeping unknown values last. Use `--no-color` (or set `NO_COLOR`) for plain text, and `--version` (`-V`) to print the installed version. No GitHub account, sign-in, database or background service is required.
 
 ## Reading the dashboard
 

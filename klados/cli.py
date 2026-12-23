@@ -7,6 +7,7 @@ import time
 from collections import Counter
 from dataclasses import asdict
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from unicodedata import category
 
@@ -21,6 +22,69 @@ from . import __version__
 from .inventory import GitError, git, local_upstreams, scan, scan_many
 
 app = typer.Typer(add_completion=False, pretty_exceptions_enable=False)
+
+
+class SortKey(StrEnum):
+    age = "age"
+    ahead = "ahead"
+    behind = "behind"
+    branch = "branch"
+    repo = "repo"
+    files = "files"
+    created = "created"
+
+
+_UNKNOWN_FILES_BLOCKERS = (
+    "missing",
+    "inspection failed",
+    "bare",
+    "mismatched checkout",
+)
+
+
+def _sort_value(tree, sort_by, now):
+    if sort_by is SortKey.age:
+        return None if tree.last is None else now - tree.last
+    if sort_by is SortKey.ahead:
+        return tree.ahead
+    if sort_by is SortKey.behind:
+        return tree.behind
+    if sort_by is SortKey.branch:
+        return (tree.branch.casefold(), tree.branch)
+    if sort_by is SortKey.repo:
+        return (Path(tree.repo).name.casefold(), tree.repo)
+    if sort_by is SortKey.files:
+        if any(k in tree.blockers for k in _UNKNOWN_FILES_BLOCKERS):
+            return None
+        return tree.staged + tree.modified + tree.untracked + tree.ignored
+    return tree.created
+
+
+def _tree_tie_key(tree):
+    return (
+        Path(tree.repo).name.casefold(),
+        tree.repo,
+        tree.branch.casefold(),
+        tree.branch,
+        tree.path,
+    )
+
+
+def sort_trees(trees, sort_by, reverse, now):
+    """Order worktrees deterministically, keeping unknown values last."""
+    if sort_by is None:
+        return list(reversed(trees)) if reverse else list(trees)
+    ordered = sorted(trees, key=_tree_tie_key)
+    present = []
+    missing = []
+    for tree in ordered:
+        value = _sort_value(tree, sort_by, now)
+        if value is None:
+            missing.append(tree)
+        else:
+            present.append((value, tree))
+    present.sort(key=lambda item: item[0], reverse=reverse)
+    return [tree for _, tree in present] + missing
 
 
 def literal(value):
@@ -53,10 +117,7 @@ def reason(tree):
 
 def changes(t):
     labels = [("S", t.staged), ("M", t.modified), ("?", t.untracked), ("!", t.ignored)]
-    if any(
-        k in t.blockers
-        for k in ["missing", "inspection failed", "bare", "mismatched checkout"]
-    ):
+    if any(k in t.blockers for k in _UNKNOWN_FILES_BLOCKERS):
         return "—"
     return " ".join(f"{k}{v}" for k, v in labels if v) or "clean"
 
@@ -350,6 +411,12 @@ def main(
     clean: bool = typer.Option(
         False, "--clean", help="Preview candidate paths without removing anything."
     ),
+    sort: SortKey | None = typer.Option(
+        None,
+        "--sort",
+        help="Sort worktrees by age, ahead, behind, branch, repo, files, or created.",
+    ),
+    reverse: bool = typer.Option(False, "--reverse", help="Reverse the sort order."),
     target: Path = typer.Option(
         None,
         "--remove",
@@ -371,7 +438,18 @@ def main(
     """Review Git worktrees across trusted local repositories. No fetch or automatic deletion."""
     try:
         if target and any(
-            [machine, clean, summary, safe, stale, merged, details, linked]
+            [
+                machine,
+                clean,
+                summary,
+                safe,
+                stale,
+                merged,
+                details,
+                linked,
+                sort is not None,
+                reverse,
+            ]
         ):
             raise GitError("Use --remove separately from display and filter options.")
         if summary and (clean or details):
@@ -393,6 +471,7 @@ def main(
             and (not (safe or clean) or t.candidate)
             and (not stale or (t.last is not None and now - t.last >= days * 86400))
         ]
+        trees = sort_trees(trees, sort, reverse, now)
         if machine or details:
             local_upstreams(trees)
         if machine:
