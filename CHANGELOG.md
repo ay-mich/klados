@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `--sort` (`age`, `ahead`, `behind`, `branch`, `repo`, `files`, `created`) and `--reverse` ordering options with deterministic tie-breaking and `None`-last placement.
 - Add `--dirty`, `--unmerged`, `--locked`, and `--missing` status filters plus repeatable `--repo` and `--branch` glob filters across table, `--stats`, `--clean`, and `--json` outputs.
 - Add JSON output schema contract, CLI flag validation, terminal width, and partial-error exit code regression tests.
 - Harden `check_contents` empty `ls-files -z` handling and expand fail-closed blocker and removal regression tests.
