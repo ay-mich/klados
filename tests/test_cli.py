@@ -1,3 +1,5 @@
+import csv
+import io
 import json
 import os
 import subprocess
@@ -230,6 +232,9 @@ def test_json_schema_contract_across_states(
 @pytest.mark.parametrize(
     "incompatible_args",
     [
+        ["--paths"],
+        ["--csv"],
+        ["--markdown"],
         ["--json"],
         ["--clean"],
         ["--stats"],
@@ -549,6 +554,169 @@ def test_partial_worktree_inspection_failure_exits_one_and_blocks_removal(
     assert remove_run.exit_code == 1
     assert "Incomplete inventory" in remove_run.stderr
     assert cli_workspace["candidate"].exists()
+
+
+@pytest.mark.parametrize(
+    ("flag_a", "flag_b"),
+    [
+        ("--json", "--paths"),
+        ("--json", "--csv"),
+        ("--json", "--markdown"),
+        ("--paths", "--csv"),
+        ("--paths", "--markdown"),
+        ("--csv", "--markdown"),
+    ],
+)
+def test_export_flags_are_mutually_exclusive(
+    cli_workspace: dict[str, Path], flag_a: str, flag_b: str
+) -> None:
+    result = CliRunner().invoke(cli.app, [str(cli_workspace["alpha"]), flag_a, flag_b])
+    assert result.exit_code == 1
+    assert "Use only one of --json, --paths, --csv, or --markdown." in result.stderr
+
+
+def test_paths_export(cli_workspace: dict[str, Path], tmp_path: Path) -> None:
+    runner = CliRunner()
+    alpha = cli_workspace["alpha"]
+    candidate = cli_workspace["candidate"]
+    active = cli_workspace["active"]
+
+    all_paths = runner.invoke(cli.app, [str(alpha), "--paths"])
+    assert all_paths.exit_code == 0, all_paths.output
+    lines = all_paths.stdout.splitlines()
+    assert len(lines) == 3
+    assert {Path(line).resolve() for line in lines} == {
+        alpha.resolve(),
+        candidate.resolve(),
+        active.resolve(),
+    }
+
+    safe_paths = runner.invoke(cli.app, [str(alpha), "--safe", "--paths"])
+    assert safe_paths.exit_code == 0, safe_paths.output
+    assert [Path(line).resolve() for line in safe_paths.stdout.splitlines()] == [
+        candidate.resolve()
+    ]
+
+    empty_dir = tmp_path / "empty-paths"
+    empty_dir.mkdir()
+    empty = runner.invoke(cli.app, [str(empty_dir), "--paths"])
+    assert empty.exit_code == 0, empty.output
+    assert empty.stdout == ""
+
+
+def test_csv_export_and_formula_safety(
+    cli_workspace: dict[str, Path], tmp_path: Path
+) -> None:
+    runner = CliRunner()
+    alpha = cli_workspace["alpha"]
+
+    res = runner.invoke(cli.app, [str(alpha), "--csv"])
+    assert res.exit_code == 0, res.output
+    rows = list(csv.DictReader(io.StringIO(res.stdout)))
+    assert len(rows) == 3
+    by_branch = {row["branch"]: row for row in rows}
+    assert by_branch["feat/merged-quiet"]["candidate"] == "true"
+    assert by_branch["feat/merged-quiet"]["upstream"] == "origin/main"
+    assert by_branch["feat/ahead-dirty"]["ahead"] == "1"
+    assert by_branch["feat/ahead-dirty"]["modified"] == "1"
+
+    # Empty directory emits header only
+    empty_dir = tmp_path / "empty-csv"
+    empty_dir.mkdir()
+    empty = runner.invoke(cli.app, [str(empty_dir), "--csv"])
+    assert empty.exit_code == 0, empty.output
+    assert list(csv.DictReader(io.StringIO(empty.stdout))) == []
+    assert empty.stdout.strip().startswith("repo,path,branch,")
+
+    # End-to-end dangerous branch & lock reason in a disposable repo
+    danger_wt = tmp_path / "trees" / "alpha-danger"
+    run_git(alpha, "worktree", "add", "-b", "=HYPERLINK(1)", str(danger_wt))
+    run_git(
+        alpha,
+        "worktree",
+        "lock",
+        "--reason",
+        "\t-cmd|check\x1b[31m\nnext",
+        str(danger_wt),
+    )
+    danger_res = runner.invoke(cli.app, [str(alpha), "--csv"])
+    assert danger_res.exit_code == 0, danger_res.output
+    danger_rows = list(csv.DictReader(io.StringIO(danger_res.stdout)))
+    danger_row = next(r for r in danger_rows if "HYPERLINK" in r["branch"])
+    assert danger_row["branch"] == "'=HYPERLINK(1)"
+    assert danger_row["lock_reason"] == "'-cmd|check[31mnext"
+
+    # Direct cell sanitization coverage for all formula prefixes and control chars
+    assert cli._csv_cell("=1+1") == "'=1+1"
+    assert cli._csv_cell("+cmd") == "'+cmd"
+    assert cli._csv_cell("-2+3") == "'-2+3"
+    assert cli._csv_cell("@SUM(A1)") == "'@SUM(A1)"
+    assert cli._csv_cell(" \t\r\n=1+1") == "' =1+1"
+    assert cli._csv_cell("safe\x00\x1b[0m\nvalue") == "safe[0mvalue"
+    assert cli._csv_cell(None) == ""
+
+
+def test_markdown_export_and_escaping(
+    cli_workspace: dict[str, Path], tmp_path: Path
+) -> None:
+    runner = CliRunner()
+    alpha = cli_workspace["alpha"]
+    candidate = cli_workspace["candidate"]
+
+    # Windows forbids pipes in Git ref filenames. Use a real lock and synthetic branch text.
+    tricky = tmp_path / "trees" / "alpha-tricky"
+    run_git(alpha, "worktree", "add", "-b", "feat/tricky", str(tricky))
+    run_git(
+        alpha,
+        "worktree",
+        "lock",
+        "--reason",
+        "keep|a\\b\nline2",
+        str(tricky),
+    )
+
+    md_res = runner.invoke(cli.app, [str(alpha), "--markdown"])
+    assert md_res.exit_code == 0, md_res.output
+    lines = md_res.stdout.strip().splitlines()
+    assert len(lines) == 6  # header + separator + 4 rows
+    assert lines[0].startswith("| Project | Branch |")
+    assert lines[1].startswith("| --- | --- |")
+    assert all(line.startswith("| ") and line.endswith(" |") for line in lines)
+    # Every unescaped pipe count must match header (8 columns -> 9 unescaped pipes)
+    for line in lines:
+        unescaped_pipes = len(line.replace("\\|", "")) - len(
+            line.replace("\\|", "").replace("|", "")
+        )
+        assert unescaped_pipes == 9
+    assert "feat/tricky" in md_res.stdout
+    assert cli._markdown_cell("feat/a|b") == r"feat/a\|b"
+    assert str(candidate.resolve()) not in md_res.stdout
+
+    md_details = runner.invoke(cli.app, [str(alpha), "--markdown", "--details"])
+    assert md_details.exit_code == 0, md_details.output
+    assert "| Path | Commit | Base | Upstream | Lock | Prunable |" in md_details.stdout
+    assert str(candidate.resolve()).replace("\\", "\\\\") in md_details.stdout
+    assert "keep\\|a\\\\bline2" in md_details.stdout
+
+    empty_dir = tmp_path / "empty-md"
+    empty_dir.mkdir()
+    empty = runner.invoke(cli.app, [str(empty_dir), "--markdown"])
+    assert empty.exit_code == 0, empty.output
+    assert len(empty.stdout.strip().splitlines()) == 2
+
+
+@pytest.mark.parametrize("flag", ["--paths", "--csv", "--markdown"])
+def test_export_modes_preserve_partial_error_exit_code(
+    cli_workspace: dict[str, Path], flag: str
+) -> None:
+    workspace = cli_workspace["workspace"]
+    broken = workspace / "broken"
+    (broken / ".git").mkdir(parents=True)
+
+    res = CliRunner().invoke(cli.app, [str(workspace), flag])
+    assert res.exit_code == 1
+    assert "failed in" in res.stderr
+    assert "feat/merged-quiet" in res.stdout or "alpha-stale" in res.stdout
 
 
 def test_sort_keys_reverse_and_none_last(
